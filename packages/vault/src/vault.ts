@@ -6,7 +6,7 @@ import { PigException } from '@pig/contract';
 import { CredentialEnvelopeSchema } from './schema.js';
 import type { CredentialEnvelope } from './schema.js';
 
-export type ProtectionMode = 'dpapi' | 'file_key' | 'passphrase';
+export type ProtectionMode = 'dpapi' | 'keychain' | 'file_key' | 'passphrase';
 
 export interface CredentialVaultOptions {
   dir: string;
@@ -244,6 +244,117 @@ function bootstrapDpapiMasterKey(existingBlob?: Buffer, rawKeyCandidate?: Buffer
   return { key, blob };
 }
 
+const KEYCHAIN_TIMEOUT_MS = 10_000;
+const KEYCHAIN_SERVICE = 'ai.pig.vault';
+const SECURITY_BIN = '/usr/bin/security';
+
+interface KeychainLocator {
+  service: string;
+  account: string;
+}
+
+function assertSafeKeychainToken(value: string, label: string): void {
+  if (!value || !/^[A-Za-z0-9._-]+$/.test(value)) {
+    throw new Error(`Invalid macOS Keychain ${label}`);
+  }
+}
+
+/**
+ * Write a hex secret into macOS Keychain via `/usr/bin/security -i` stdin so the key never appears in argv.
+ */
+function keychainSetHex(service: string, account: string, hexValue: string): void {
+  assertSafeKeychainToken(service, 'service');
+  assertSafeKeychainToken(account, 'account');
+  if (!/^[0-9a-f]+$/i.test(hexValue)) throw new Error('Invalid hex value for Keychain');
+  const res = spawnSync(SECURITY_BIN, ['-i'], {
+    input: `add-generic-password -U -s "${service}" -a "${account}" -w "${hexValue}"\n`,
+    encoding: 'utf8',
+    timeout: KEYCHAIN_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  if (res.error) throw res.error;
+  if (res.signal) throw new Error(`security add-generic-password terminated by ${res.signal}`);
+  if (res.status !== 0) {
+    throw new Error(`security add-generic-password exited with code ${res.status}: ${String(res.stderr || '').trim().slice(0, 300)}`);
+  }
+}
+
+function keychainGetHex(service: string, account: string): string {
+  assertSafeKeychainToken(service, 'service');
+  assertSafeKeychainToken(account, 'account');
+  const res = spawnSync(SECURITY_BIN, ['find-generic-password', '-s', service, '-a', account, '-w'], {
+    encoding: 'utf8',
+    timeout: KEYCHAIN_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  if (res.error) throw res.error;
+  if (res.signal) throw new Error(`security find-generic-password terminated by ${res.signal}`);
+  if (res.status !== 0) {
+    throw new Error(`security find-generic-password exited with code ${res.status}: ${String(res.stderr || '').trim().slice(0, 300)}`);
+  }
+  const hex = String(res.stdout || '').trim();
+  if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) {
+    throw new Error('Invalid hex payload returned by macOS Keychain');
+  }
+  return hex;
+}
+
+function keychainDeleteBestEffort(service: string, account: string): void {
+  try {
+    assertSafeKeychainToken(service, 'service');
+    assertSafeKeychainToken(account, 'account');
+    spawnSync(SECURITY_BIN, ['delete-generic-password', '-s', service, '-a', account], {
+      encoding: 'utf8',
+      timeout: KEYCHAIN_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+function runKeychainSelfTest(): void {
+  if (process.platform !== 'darwin') throw new Error(`non_darwin_platform:${process.platform}`);
+  const testAccount = `selftest-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const probeHex = crypto.randomBytes(32).toString('hex');
+  try {
+    keychainSetHex(KEYCHAIN_SERVICE, testAccount, probeHex);
+    const readBack = keychainGetHex(KEYCHAIN_SERVICE, testAccount);
+    if (readBack !== probeHex) throw new Error('macOS Keychain selftest roundtrip mismatch');
+  } finally {
+    keychainDeleteBestEffort(KEYCHAIN_SERVICE, testAccount);
+  }
+}
+
+function bootstrapKeychainMasterKey(
+  existingLocator?: KeychainLocator,
+  rawKeyCandidate?: Buffer,
+): { key: Buffer; locator: KeychainLocator } {
+  if (process.platform !== 'darwin') throw new Error(`non_darwin_platform:${process.platform}`);
+  if (existingLocator) {
+    const hex = keychainGetHex(existingLocator.service, existingLocator.account);
+    const key = Buffer.from(hex, 'hex');
+    if (key.length !== 32) throw new Error('Keychain master key must be 32 bytes');
+    return { key, locator: existingLocator };
+  }
+  runKeychainSelfTest();
+  const key = rawKeyCandidate ?? crypto.randomBytes(32);
+  if (key.length !== 32) throw new Error('Master key must be 32 bytes');
+  const locator: KeychainLocator = {
+    service: KEYCHAIN_SERVICE,
+    account: `kek-${crypto.randomBytes(12).toString('hex')}`,
+  };
+  keychainSetHex(locator.service, locator.account, key.toString('hex'));
+  const verifiedHex = keychainGetHex(locator.service, locator.account);
+  if (!Buffer.from(verifiedHex, 'hex').equals(key)) {
+    keychainDeleteBestEffort(locator.service, locator.account);
+    throw new Error('macOS Keychain master key verification mismatch');
+  }
+  return { key, locator };
+}
+
 interface VaultProtectionMeta {
   deliveryClass?: 'official_core';
   protection: ProtectionMode;
@@ -261,6 +372,7 @@ export class CredentialVault {
   private readonly secretsDir: string;
   private readonly kekFile: string;
   private readonly kekDpapiFile: string;
+  private readonly kekKeychainFile: string;
   private readonly protectionMetaFile: string;
   private readonly saltFile: string;
   private readonly verifierFile: string;
@@ -269,6 +381,7 @@ export class CredentialVault {
   private cachedKek: Buffer | null = null;
   private cachedSalt: Buffer | null = null;
   private dpapiBinding: DpapiBinding | null = null;
+  private keychainLocator: KeychainLocator | null = null;
   private cachedMasterKek: Buffer | null = null;
   private protectionReason: string | undefined;
 
@@ -277,6 +390,7 @@ export class CredentialVault {
     this.secretsDir = path.join(this.dir, 'secrets');
     this.kekFile = path.join(this.dir, 'kek.bin');
     this.kekDpapiFile = path.join(this.dir, 'kek.dpapi');
+    this.kekKeychainFile = path.join(this.dir, 'kek.keychain.json');
     this.protectionMetaFile = path.join(this.dir, 'vault-protection.json');
     this.saltFile = path.join(this.dir, 'kdf-salt.bin');
     this.verifierFile = path.join(this.dir, 'passphrase.verifier');
@@ -284,12 +398,15 @@ export class CredentialVault {
     fs.mkdirSync(this.secretsDir, { recursive: true });
 
     const storedMeta = this.readProtectionMeta();
-    // 磁盘 KEK 若已是 DPAPI 密文（kek.dpapi 存在），重开时必须按 dpapi 加载；
+    // 磁盘 KEK 若已是 DPAPI 或 macOS Keychain 保护，重开时必须按原原生保护方式加载；
     // 调用方默认参数 protection:'file_key' 不得触发新建 file KEK（降级须显式调 upgradeProtection('file_key')）。
     const hasExistingDpapiKek = storedMeta?.protection === 'dpapi' && fs.existsSync(this.kekDpapiFile);
+    const hasExistingKeychainKek = storedMeta?.protection === 'keychain' && fs.existsSync(this.kekKeychainFile);
     const requested: ProtectionMode = hasExistingDpapiKek
       ? 'dpapi'
-      : (opts.protection ?? storedMeta?.protection ?? (process.platform === 'win32' ? 'dpapi' : 'file_key'));
+      : hasExistingKeychainKek
+        ? 'keychain'
+        : (opts.protection ?? storedMeta?.protection ?? (process.platform === 'win32' ? 'dpapi' : 'file_key'));
     this.requestedProtection = requested;
     this.passphrase = opts.passphrase;
 
@@ -334,6 +451,44 @@ export class CredentialVault {
           updatedAt: new Date().toISOString(),
         });
       }
+    } else if (this.requestedProtection === 'keychain') {
+      try {
+        if (process.platform !== 'darwin') throw new Error(`non_darwin_platform:${process.platform}`);
+        const existingLocator = this.readKeychainLocator();
+        let rawCandidate: Buffer | undefined;
+        if (!existingLocator && fs.existsSync(this.kekFile)) {
+          rawCandidate = fs.readFileSync(this.kekFile);
+        }
+        const { key, locator } = bootstrapKeychainMasterKey(existingLocator ?? undefined, rawCandidate);
+        if (!existingLocator) {
+          atomicWriteFile(this.kekKeychainFile, JSON.stringify(locator, null, 2), 0o600);
+          if (fs.existsSync(this.kekFile)) fs.rmSync(this.kekFile, { force: true });
+        }
+        this.cachedMasterKek = key;
+        this.keychainLocator = locator;
+        this.effectiveProtection = 'keychain';
+        this.effectiveProtectionLabel = 'keychain';
+        this.protectionReason = undefined;
+        this.writeProtectionMeta({ protection: 'keychain', updatedAt: new Date().toISOString() });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (fs.existsSync(this.kekKeychainFile) && !fs.existsSync(this.kekFile)) {
+          throw new PigException('PIG_PRECONDITION_FAILED', `macOS Keychain unavailable for keychain-protected vault: ${reason}`, {
+            cause: err,
+            retryable: false,
+          });
+        }
+        // 真实 roundtrip 自检失败（或非 macOS）：回退 file_key 并在 meta 记录原因。
+        this.effectiveProtection = 'file_key';
+        this.effectiveProtectionLabel = 'file_key';
+        this.protectionReason = reason || 'keychain_roundtrip_failed';
+        this.ensureFileKek();
+        this.writeProtectionMeta({
+          protection: 'file_key',
+          reason: this.protectionReason,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     } else {
       this.effectiveProtection = this.requestedProtection;
       this.effectiveProtectionLabel = this.effectiveProtection;
@@ -350,11 +505,37 @@ export class CredentialVault {
     }
   }
 
+  private readKeychainLocator(): KeychainLocator | null {
+    try {
+      if (!fs.existsSync(this.kekKeychainFile)) return null;
+      const parsed = JSON.parse(fs.readFileSync(this.kekKeychainFile, 'utf8')) as Partial<KeychainLocator>;
+      if (typeof parsed?.service === 'string' && typeof parsed?.account === 'string') {
+        return { service: parsed.service, account: parsed.account };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Remove this vault's macOS Keychain master key item (for uninstall or test teardown). */
+  destroyKeychainEntry(): void {
+    const locator = this.keychainLocator ?? this.readKeychainLocator();
+    if (locator) keychainDeleteBestEffort(locator.service, locator.account);
+    this.keychainLocator = null;
+  }
+
   private readProtectionMeta(): VaultProtectionMeta | null {
     try {
       if (!fs.existsSync(this.protectionMetaFile)) return null;
       const parsed = JSON.parse(fs.readFileSync(this.protectionMetaFile, 'utf8')) as VaultProtectionMeta;
-      if (parsed && (parsed.protection === 'dpapi' || parsed.protection === 'file_key' || parsed.protection === 'passphrase')) {
+      if (
+        parsed &&
+        (parsed.protection === 'dpapi' ||
+          parsed.protection === 'keychain' ||
+          parsed.protection === 'file_key' ||
+          parsed.protection === 'passphrase')
+      ) {
         return parsed;
       }
       return null;
@@ -445,10 +626,53 @@ export class CredentialVault {
     if (target === prev) {
       return { deliveryClass: 'official_core', ok: true, previousProtection: prev, effectiveProtection: prev };
     }
-    if (target !== 'dpapi' && target !== 'file_key') {
-      throw new PigException('PIG_INVALID_ARGUMENT', `upgradeProtection target must be dpapi or file_key, got ${String(target)}`);
+    if (target !== 'dpapi' && target !== 'keychain' && target !== 'file_key') {
+      throw new PigException('PIG_INVALID_ARGUMENT', `upgradeProtection target must be dpapi, keychain, or file_key, got ${String(target)}`);
     }
     const prevMeta = this.readProtectionMeta();
+    if (target === 'keychain') {
+      try {
+        if (process.platform !== 'darwin') throw new Error(`non_darwin_platform:${process.platform}`);
+        let kek: Buffer;
+        let oldPassphraseKek: Buffer | null = null;
+        if (prev === 'file_key' || prev === 'dpapi' || prev === 'keychain') {
+          kek = Buffer.from(this.getMasterKek());
+        } else {
+          oldPassphraseKek = this.derivePassphraseKek();
+          kek = crypto.randomBytes(32);
+        }
+        const { locator } = bootstrapKeychainMasterKey(undefined, kek);
+        atomicWriteFile(this.kekKeychainFile, JSON.stringify(locator, null, 2), 0o600);
+        if (oldPassphraseKek) this.rewrapAllEnvelopes(oldPassphraseKek, kek);
+        if (fs.existsSync(this.kekFile)) fs.rmSync(this.kekFile, { force: true });
+        this.keychainLocator = locator;
+        this.cachedMasterKek = kek;
+        this.effectiveProtection = 'keychain';
+        this.effectiveProtectionLabel = 'keychain';
+        this.protectionReason = undefined;
+        this.writeProtectionMeta({ protection: 'keychain', upgradedFrom: prev, updatedAt: new Date().toISOString() });
+        return { deliveryClass: 'official_core', ok: true, previousProtection: prev, effectiveProtection: 'keychain' };
+      } catch (err) {
+        const failReason = err instanceof Error ? err.message : String(err);
+        atomicWriteFile(
+          this.protectionMetaFile,
+          JSON.stringify(
+            {
+              deliveryClass: 'official_core',
+              protection: prev,
+              ...(prevMeta?.reason ? { reason: prevMeta.reason } : {}),
+              lastUpgradeAttempt: { target: 'keychain', ok: false, reason: failReason, at: new Date().toISOString() },
+              updatedAt: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+          0o600,
+        );
+        this.protectionReason = failReason;
+        return { deliveryClass: 'official_core', ok: false, previousProtection: prev, effectiveProtection: prev, reason: failReason };
+      }
+    }
     if (target === 'dpapi') {
       try {
         if (process.platform !== 'win32') throw new Error(`non_windows_platform:${process.platform}`);
@@ -515,9 +739,14 @@ export class CredentialVault {
         throw new PigException('PIG_INTERNAL', 'kek.bin verification failed during protection change');
       }
       if (fs.existsSync(this.kekDpapiFile)) fs.rmSync(this.kekDpapiFile, { force: true });
+      if (prev === 'keychain') {
+        this.destroyKeychainEntry();
+        if (fs.existsSync(this.kekKeychainFile)) fs.rmSync(this.kekKeychainFile, { force: true });
+      }
       this.cachedMasterKek = kek;
     }
     this.dpapiBinding = null;
+    this.keychainLocator = null;
     this.effectiveProtection = 'file_key';
     this.effectiveProtectionLabel = 'file_key';
     this.protectionReason = undefined;
@@ -555,6 +784,17 @@ export class CredentialVault {
       }
       return this.ensureDpapiKek(this.dpapiBinding);
     }
+    if (this.effectiveProtection === 'keychain') {
+      if (this.cachedMasterKek && this.cachedMasterKek.length === 32) return this.cachedMasterKek;
+      const locator = this.keychainLocator ?? this.readKeychainLocator();
+      if (!locator) {
+        throw new PigException('PIG_PRECONDITION_FAILED', 'macOS Keychain locator missing for keychain vault', { retryable: false });
+      }
+      const { key } = bootstrapKeychainMasterKey(locator);
+      this.keychainLocator = locator;
+      this.cachedMasterKek = key;
+      return key;
+    }
     return this.ensureFileKek();
   }
 
@@ -579,7 +819,7 @@ export class CredentialVault {
   }
 
   private getKekForNewSecret(): { kek: Buffer; dekWrapMeta: Omit<CredentialEnvelope['dekWrap'], 'iv' | 'authTag'> } {
-    if (this.effectiveProtection === 'file_key' || this.effectiveProtection === 'dpapi') {
+    if (this.effectiveProtection === 'file_key' || this.effectiveProtection === 'dpapi' || this.effectiveProtection === 'keychain') {
       return {
         kek: this.getMasterKek(),
         dekWrapMeta: { alg: 'AES-256-GCM' },
@@ -632,7 +872,7 @@ export class CredentialVault {
   }
 
   private getKekForEnvelope(env: CredentialEnvelope): Buffer {
-    if (this.effectiveProtection === 'file_key' || this.effectiveProtection === 'dpapi') {
+    if (this.effectiveProtection === 'file_key' || this.effectiveProtection === 'dpapi' || this.effectiveProtection === 'keychain') {
       return this.getMasterKek();
     }
     const salt = env.dekWrap.salt ? Buffer.from(env.dekWrap.salt, 'base64') : this.getOrCreateSalt();

@@ -536,7 +536,7 @@ describe('W2 R2 交互核心与 HTTP 接缝收口', () => {
 
   it('DisplayCore 跨屏过滤（subscribeUi 与 SSE screenId）、osNotification 如实、actOnNotification 无 handler 不虚报 ok', async () => {
     const dir = tmpDir('w2-disp-');
-    const d = new DisplayCore({ dataDir: dir, activeScreens: ['screenA'] });
+    const d = new DisplayCore({ dataDir: dir, activeScreens: ['screenA'], quietHours: { start: '00:00', end: '00:00' } });
     cleanups.push(() => d.close());
     const allEv: any[] = [];
     const onlyA: any[] = [];

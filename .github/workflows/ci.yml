@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, Typecheck, Lint & Core Tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup pnpm 12.30.1
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12.30.1'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all workspace packages
+        run: pnpm build
+
+      - name: Typecheck all workspace packages
+        run: pnpm typecheck
+
+      - name: ADR-0044 import boundary gate
+        run: pnpm lint:imports
+
+      - name: ADR compliance audit
+        run: node scripts/audit-adr.mjs --json > /dev/null
+
+      - name: Run cross-platform core & sandbox test suite
+        run: >
+          pnpm vitest run
+          packages/contract/test
+          packages/storage/test
+          packages/vault/test
+          packages/policy/test
+          packages/events/test
+          packages/protocol/test
+          packages/data-core/test
+          packages/memory-core/test
+          packages/context/test
+          packages/provider-core/test
+          packages/energy-core/test
+          packages/calc-core/test
+          packages/workflow-core/test
+          packages/agent-core/test
+          packages/routine-core/test
+          packages/display-core/test
+          packages/connector-core/test
+          packages/evolution-core/test
+          units/code-exec/test
+          units/power-pc/test
+          units/ocr-contract/test
+          tests/code-exec-sandbox-p0.test.ts
+          tests/macos-power-and-vault.test.ts
+          tests/python-bec-physics.test.ts

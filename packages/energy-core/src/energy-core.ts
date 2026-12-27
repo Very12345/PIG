@@ -309,10 +309,12 @@ export class EnergyCore {
     return clean;
   }
 
-  private readStoredSnapshot(): PowerSnapshot | null {
+  private readStoredSnapshot(nodeId?: string): PowerSnapshot | null {
+    const target = nodeId ?? this.nodeId;
     const row = this.db.raw.prepare('SELECT snapshot_json FROM power_snapshots WHERE node_id = ?')
-      .get(this.nodeId) as { snapshot_json: string } | undefined;
+      .get(target) as { snapshot_json: string } | undefined;
     if (row) return JSON.parse(row.snapshot_json) as PowerSnapshot;
+    if (nodeId) return null;
     const anyRow = this.db.raw.prepare('SELECT snapshot_json FROM power_snapshots ORDER BY updated_at DESC LIMIT 1')
       .get() as { snapshot_json: string } | undefined;
     return anyRow ? (JSON.parse(anyRow.snapshot_json) as PowerSnapshot) : null;
@@ -327,14 +329,14 @@ export class EnergyCore {
     return s.stale === true || this.isExpired(s);
   }
 
-  getPowerSnapshot(): PowerSnapshot | Promise<PowerSnapshot> {
-    const stored = this.readStoredSnapshot();
+  getPowerSnapshot(nodeId?: string): PowerSnapshot | Promise<PowerSnapshot> {
+    const stored = this.readStoredSnapshot(nodeId);
     if (!stored) {
-      if (this.sampler) return this.refreshSnapshot();
-      return makeDefaultDesktopSnapshot(this.nodeId);
+      if (!nodeId && this.sampler) return this.refreshSnapshot();
+      return makeDefaultDesktopSnapshot(nodeId ?? this.nodeId);
     }
     if (this.isExpired(stored)) {
-      if (this.sampler) return this.refreshSnapshot().catch(() => ({ ...stored, stale: true }));
+      if (!nodeId && this.sampler) return this.refreshSnapshot().catch(() => ({ ...stored, stale: true }));
       return { ...stored, stale: true };
     }
     return { ...stored, stale: false };

@@ -28,6 +28,37 @@ function findRepoFile(rel: string): string {
   return fs.existsSync(p) ? p : '';
 }
 
+function ensureSampleWavFixture(): string {
+  const existing = findRepoFile(path.join('.poc-cache', 'tts-zh-16k.wav'));
+  if (existing) return existing;
+  const fallback = path.join(tmpRoot, 'fixture-16k-mono.wav');
+  if (!fs.existsSync(fallback)) {
+    const sampleRate = 16000;
+    const numSamples = sampleRate; // 1.0s 16kHz 16-bit mono PCM
+    const dataBytes = numSamples * 2;
+    const buf = Buffer.alloc(44 + dataBytes);
+    buf.write('RIFF', 0, 'ascii');
+    buf.writeUInt32LE(36 + dataBytes, 4);
+    buf.write('WAVEfmt ', 8, 'ascii');
+    buf.writeUInt32LE(16, 16); // PCM chunk size
+    buf.writeUInt16LE(1, 20); // PCM format
+    buf.writeUInt16LE(1, 22); // mono
+    buf.writeUInt32LE(sampleRate, 24);
+    buf.writeUInt32LE(sampleRate * 2, 28); // byte rate
+    buf.writeUInt16LE(2, 32); // block align
+    buf.writeUInt16LE(16, 34); // bits per sample
+    buf.write('data', 36, 'ascii');
+    buf.writeUInt32LE(dataBytes, 40);
+    // Low-amplitude 440Hz sine wave so VAD/audio readers see valid non-empty PCM frames.
+    for (let i = 0; i < numSamples; i++) {
+      const s = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 2000);
+      buf.writeInt16LE(s, 44 + i * 2);
+    }
+    fs.writeFileSync(fallback, buf);
+  }
+  return fallback;
+}
+
 function readArchivedText(resultObjectRef?: string): string {
   expect(resultObjectRef, 'resultObjectRef 应存在').toBeTruthy();
   const res = rt.data.readObject(resultObjectRef!);
@@ -229,7 +260,7 @@ describe('ScenarioBridgeEngine：目录、动态计划与插件自桥接', () =>
       expect(transcribeBinding?.providerType).toBe('official_plugin');
       expect(autoPlanned.suggestedPlugins.find((p) => p.pluginId === 'test.official-mini-speech')?.enabled).toBe(true);
 
-      const run = await sbCustom.executeBridge(6, { wavPath: findRepoFile('.poc-cache/tts-zh-16k.wav') || undefined }, { autoEnsurePlugins: false });
+      const run = await sbCustom.executeBridge(6, { wavPath: ensureSampleWavFixture() }, { autoEnsurePlugins: false });
       executedRunIds.push(run.runId);
       expect(run.steps[0]?.capabilityId).toBe('speech.transcribe_file');
       expect(run.steps[0]?.mockOrFixture).toBe(true);
@@ -374,7 +405,7 @@ describe('ScenarioBridgeEngine：核心场景端到端真实 Workflow 桥接', (
   }, 60_000);
 
   it('场景 6：优先官方语音套件 speech.transcribe_file 转写真实中文 WAV，摘要/降级如实标记', async () => {
-    const wavPath = findRepoFile(path.join('.poc-cache', 'tts-zh-16k.wav'));
+    const wavPath = ensureSampleWavFixture();
     expect(wavPath).toBeTruthy();
     const r = await sb.executeBridge(6, { wavPath }, { autoEnsurePlugins: true });
     executedRunIds.push(r.runId);

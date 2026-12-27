@@ -148,15 +148,31 @@ export class LanDiscovery extends EventEmitter {
         try { sock.setBroadcast(true); } catch { /* best effort */ }
         if (this.multicastAddress) {
           try {
-            if (this.multicastInterface) sock.addMembership(this.multicastAddress, this.multicastInterface);
-            else sock.addMembership(this.multicastAddress);
+            if (this.multicastInterface) {
+              sock.addMembership(this.multicastAddress, this.multicastInterface);
+              try { sock.setMulticastInterface(this.multicastInterface); } catch { /* best effort */ }
+            } else {
+              sock.addMembership(this.multicastAddress);
+              // On macOS/BSD, also join loopback so same-host discovery still works when no default multicast route exists.
+              if (process.platform === 'darwin') {
+                try { sock.addMembership(this.multicastAddress, '127.0.0.1'); } catch { /* best effort */ }
+              }
+            }
             sock.setMulticastLoopback(true);
             sock.setMulticastTTL(4);
           } catch {
-            try {
-              sock.addMembership(this.multicastAddress);
-              sock.setMulticastLoopback(true);
-            } catch { /* membership best effort */ }
+            if (process.platform === 'darwin' && !this.multicastInterface) {
+              try {
+                sock.addMembership(this.multicastAddress, '127.0.0.1');
+                try { sock.setMulticastInterface('127.0.0.1'); } catch { /* best effort */ }
+                sock.setMulticastLoopback(true);
+              } catch { /* membership best effort */ }
+            } else {
+              try {
+                sock.addMembership(this.multicastAddress);
+                sock.setMulticastLoopback(true);
+              } catch { /* membership best effort */ }
+            }
           }
         }
         this.boundPort = (sock.address() as { port: number }).port;
@@ -242,7 +258,22 @@ export class LanDiscovery extends EventEmitter {
 
     if (this.multicastAddress) {
       for (const port of this.targetPorts) {
-        try { sock.send(packet, port, this.multicastAddress); } catch { /* ignore send errors */ }
+        try {
+          sock.send(packet, port, this.multicastAddress, (err) => {
+            if (!err || !this.started || this.socket !== sock) return;
+            const code = (err as NodeJS.ErrnoException).code;
+            if (
+              process.platform === 'darwin' &&
+              !this.multicastInterface &&
+              (code === 'EHOSTUNREACH' || code === 'ENETUNREACH' || code === 'EADDRNOTAVAIL')
+            ) {
+              try {
+                sock.setMulticastInterface('127.0.0.1');
+                sock.send(packet, port, this.multicastAddress!, () => { /* best effort */ });
+              } catch { /* ignore fallback errors */ }
+            }
+          });
+        } catch { /* ignore send errors */ }
       }
     }
     for (const addr of this.broadcastAddresses) {

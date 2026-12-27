@@ -802,8 +802,8 @@ describe('W1-8 RoutineCore tick single-flight, status honesty, cron/once conflic
     // Failure result also never reported delivered:true, never disables once, advances per retry policy.
     const workflowFail = { createTask: () => 'wf_fail', executeTask: async () => ({ status: 'failed', error: { message: 'boom' } }) };
     const coreFail = trackRoutine(new RoutineCore({ dataDir: makeDir('rt_fail'), workflow: workflowFail }));
-    const onceFailId = coreFail.addRoutine({ name: 'once fail', kind: 'once', runAt: Date.now() - 10, action: { goal: 'g' } });
-    const rf = await coreFail.tick(Date.now());
+    const onceFailId = coreFail.addRoutine({ name: 'once fail', kind: 'once', runAt: nowMs - 10, action: { goal: 'g' } });
+    const rf = await coreFail.tick(nowMs);
     expect(rf.triggered[0].delivered).toBe(false);
     expect(rf.triggered[0].ok).toBe(false);
     expect(coreFail.getRule(onceFailId)!.enabled).toBe(true);
@@ -815,9 +815,9 @@ describe('W1-8 RoutineCore tick single-flight, status honesty, cron/once conflic
       proactiveEnabled: false,
       gateway: { invoke: async () => { capRuns++; return { ok: true }; } },
     }));
-    coreProactive.addRoutine({ name: 'sched', kind: 'once', runAt: Date.now() - 10, action: { capabilityId: 'notify.x' } });
+    coreProactive.addRoutine({ name: 'sched', kind: 'once', runAt: nowMs - 10, action: { capabilityId: 'notify.x' } });
     expect(coreProactive.evaluateProactive({ category: 'c', title: 't', body: 'b' }).reason).toBe('proactive_disabled');
-    const rtRes = await coreProactive.tick(Date.now());
+    const rtRes = await coreProactive.tick(nowMs);
     expect(capRuns).toBe(1);
     expect(rtRes.triggered[0].delivered).toBe(true);
   });

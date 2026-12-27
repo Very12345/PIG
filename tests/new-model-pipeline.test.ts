@@ -81,8 +81,27 @@ describe('双皮肤新版四足小猪全链路', () => {
     }
   });
 
-  it('播放器在 120 帧混合操作（转向/奔跑机位/镜像/动作切换）中零 Image.blend 调用，绝无重影', () => {
-    const pyExe = process.env.PIG_PYTHON || (fs.existsSync('D:/Code/anaconda/python.exe') ? 'D:/Code/anaconda/python.exe' : 'python');
+  it('播放器在 120 帧混合操作（转向/奔跑机位/镜像/动作切换）中零 Image.blend 调用，绝无重影', (ctx) => {
+    const candidates = [
+      process.env.PIG_PYTHON,
+      ...(process.platform === 'win32'
+        ? [fs.existsSync('D:/Code/anaconda/python.exe') ? 'D:/Code/anaconda/python.exe' : undefined, 'python']
+        : ['python3', 'python']),
+    ].filter((v): v is string => Boolean(v));
+    let pyExe: string | null = null;
+    for (const c of candidates) {
+      try {
+        execFileSync(c, ['-c', 'import PIL'], { cwd: ROOT, stdio: 'ignore', timeout: 10_000 });
+        pyExe = c;
+        break;
+      } catch {
+        // try next python candidate
+      }
+    }
+    if (!pyExe) {
+      ctx.skip();
+      return;
+    }
     const code = [
       'import sys, json, time, statistics',
       'from pathlib import Path',

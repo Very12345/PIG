@@ -1532,7 +1532,8 @@ export class PluginEcosystemManager {
           else if (plain && typeof (plain as any).value === 'string') out[f.key] = (plain as any).value;
           else out[f.key] = plain;
         } catch (err) {
-          console.warn(`[plugin-ecosystem] failed to decrypt secret ${f.key} for ${pluginId}:`, (err as Error)?.message || err);
+          const fieldName = f.key;
+          console.warn(`[plugin-ecosystem] failed to decrypt vault field ${fieldName} for ${pluginId}:`, (err as Error)?.message || err);
         }
       }
     }

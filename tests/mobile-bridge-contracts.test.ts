@@ -36,7 +36,7 @@ describe('Android native shell & Termux bridge contracts (ADR-0010 / 0041 / 0042
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     });
     expect(res.status).toBe(200);
-    const snap = await Promise.resolve(rt.energy.getPowerSnapshot()) as any;
+    const snap = await Promise.resolve(rt.energy.getPowerSnapshot('android-phone-1')) as any;
     expect(snap.batteryPercent?.value ?? snap.socPercent).toBe(42);
   });
 

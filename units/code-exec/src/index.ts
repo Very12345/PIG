@@ -416,9 +416,23 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
       ];
       const nodeExecArgs = [...nodeFlags, scriptArg, ...extraArgs];
       const pythonExecArgs = [scriptArg, ...extraArgs];
+      const candidates: Array<{ exe: string; args: string[] }> =
+        parsed.language === 'node'
+          ? [{ exe: process.execPath, args: nodeExecArgs }]
+          : process.platform === 'win32'
+            ? [
+                { exe: 'python', args: pythonExecArgs },
+                { exe: 'py', args: ['-3', ...pythonExecArgs] },
+                { exe: 'python3', args: pythonExecArgs },
+              ]
+            : [
+                { exe: 'python3', args: pythonExecArgs },
+                { exe: 'python', args: pythonExecArgs },
+              ];
+
       let attempt = await runSpawnAttempt(
-        parsed.language === 'node' ? process.execPath : 'python',
-        parsed.language === 'node' ? nodeExecArgs : pythonExecArgs,
+        candidates[0]!.exe,
+        candidates[0]!.args,
         {
           cwd: sandboxPath,
           env,
@@ -428,36 +442,32 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         },
       );
 
+      for (let idx = 1; idx < candidates.length && attempt.spawnErrorCode === 'ENOENT'; idx++) {
+        const next = candidates[idx]!;
+        const fallback = await runSpawnAttempt(next.exe, next.args, {
+          cwd: sandboxPath,
+          env,
+          timeoutMs: parsed.timeoutMs,
+          maxOutputBytes: maxBytes,
+          signal: ctx?.signal,
+        });
+        attempt = fallback;
+      }
+
       if (parsed.language === 'python' && attempt.spawnErrorCode === 'ENOENT') {
-        // On Windows, Python launcher 'py' is often available when 'python' is not on PATH.
-        const fallback = await runSpawnAttempt(
-          'py',
-          ['-3', ...pythonExecArgs],
-          {
-            cwd: sandboxPath,
-            env,
-            timeoutMs: parsed.timeoutMs,
-            maxOutputBytes: maxBytes,
-            signal: ctx?.signal,
-          },
-        );
-        if (fallback.spawnErrorCode !== 'ENOENT') {
-          attempt = fallback;
-        } else {
-          return finishOutput({
-            ok: false,
-            exitCode: null,
-            signal: null,
-            stdout: '',
-            stderr: 'python_not_found: neither python nor py is available on this node',
-            timedOut: false,
-            cancelled: false,
-            truncated: false,
-            stdoutTruncated: false,
-            stderrTruncated: false,
-            errorCode: 'python_not_found',
-          });
-        }
+        return finishOutput({
+          ok: false,
+          exitCode: null,
+          signal: null,
+          stdout: '',
+          stderr: 'python_not_found: neither python3, python, nor py is available on this node',
+          timedOut: false,
+          cancelled: false,
+          truncated: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          errorCode: 'python_not_found',
+        });
       }
 
       if (attempt.spawnErrorCode === 'ENOENT') {

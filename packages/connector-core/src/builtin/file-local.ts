@@ -8,10 +8,25 @@ export interface FileLocalConnectorOptions {
 }
 
 function realOrResolved(p: string): string {
+  const abs = path.resolve(p);
   try {
-    return fs.realpathSync(p);
+    return fs.realpathSync(abs);
   } catch {
-    return path.resolve(p);
+    // Canonicalize the deepest existing ancestor so OS-level symlinks (e.g. macOS /var -> /private/var)
+    // stay consistent even when the leaf path does not exist yet.
+    const tail: string[] = [];
+    let cur = abs;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // continue walking upward
+      }
+    }
   }
 }
 
@@ -205,8 +220,9 @@ export function createFileLocalConnector(opts: FileLocalConnectorOptions = {}): 
       }
 
       const resolved = path.resolve(rawPath);
+      const canonical = realOrResolved(resolved);
       // Reject obvious traversal outside roots before filesystem access as well.
-      const lexicallyAllowed = roots.some((r) => isInsideRoot(resolved, r));
+      const lexicallyAllowed = roots.some((r) => isInsideRoot(resolved, r) || isInsideRoot(canonical, r));
       if (!lexicallyAllowed) {
         return forbidden('路径越界：目标路径不在 allowedRoots 白名单目录内');
       }

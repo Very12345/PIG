@@ -349,15 +349,15 @@ describe('Wave 2 R1 总装配与生命周期/Remote/Config/Inspector 接线', ()
       expect(dry.dryRun).toBe(true);
       const cmdStr = String(dry.command || dry.content || '');
       expect(cmdStr).toContain('cli.mjs');
-      expect(cmdStr).toContain('--port 17890');
+      expect(cmdStr).toMatch(/--port\s+17890|<string>--port<\/string>\s*<string>17890<\/string>/);
 
       // 修改 listen.port 后自启动携带固定非默认端口而非 0
       cfg.listen.port = 18099;
       fs.writeFileSync(path.join(autostartDir, 'pig.config.json'), JSON.stringify(cfg));
       const dry2 = setup.installAutostart({ dataDir: autostartDir }) as any;
       const cmdStr2 = String(dry2.command || dry2.content || '');
-      expect(cmdStr2).toContain('--port 18099');
-      expect(cmdStr2).not.toContain('--port 0');
+      expect(cmdStr2).toMatch(/--port\s+18099|<string>--port<\/string>\s*<string>18099<\/string>/);
+      expect(cmdStr2).not.toMatch(/--port\s+0\b|<string>--port<\/string>\s*<string>0<\/string>/);
     } finally {
       try { fs.rmSync(autostartDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
