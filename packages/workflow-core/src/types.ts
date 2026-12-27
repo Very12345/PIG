@@ -65,6 +65,7 @@ export interface WorkflowSpec {
   description?: string;
   requiresLease?: boolean;
   preflight?: boolean | Record<string, unknown>;
+  maxConcurrency?: number;
   edges?: Array<{ from: number | string; to: number | string; condition?: string }>;
   [key: string]: unknown;
 }
@@ -134,6 +135,7 @@ export interface WorkflowEngineOptions {
   defaultOfflineRequirement?: string;
   maxRetryAfterMs?: number;
   defaultLeaseTtlMs?: number;
+  maxStepConcurrency?: number;
 }
 
 export interface CreateTaskInput {
@@ -158,6 +160,7 @@ export interface ExecuteTaskOptions {
   caller?: any;
   inputs?: any;
   preflight?: boolean;
+  maxConcurrency?: number;
 }
 
 export interface ResumeTaskOptions {
@@ -194,6 +197,7 @@ export interface WorkflowRunResult {
 
 export interface StreamChunkLike {
   streamId: string;
+  attemptId?: string;
   chunkSeq: number;
   type: string;
   payload: unknown;

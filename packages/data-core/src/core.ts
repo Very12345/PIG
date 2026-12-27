@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { generateKeyPairSync, createPrivateKey, createPublicKey, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
+import { createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { ulid } from '@pig/contract';
 import { SqliteDb, canonicalJsonStringify, sha256Hex, HlcClock } from '@pig/storage';
@@ -1353,6 +1353,82 @@ export class DataCore {
       });
     }
     return this.putBlob(buf, opts);
+  }
+
+  /**
+   * Stream-verify a staged `.part` file on disk in fixed chunks (never loading the entire blob into RAM),
+   * check against expectedSha256/expectedHash, and atomically rename into CAS.
+   */
+  importBlobFile(
+    stagedFilePath: string,
+    opts?: { expectedHash?: string; expectedSha256?: string; mimeType?: string; namespace?: string; role?: string },
+  ): { versionId: string; sha256Hex: string; sizeBytes: number; blobPath: string; path: string; cid: string } {
+    if (!fs.existsSync(stagedFilePath)) {
+      throw pigError('PIG_NOT_FOUND', `Staged blob file not found: ${stagedFilePath}`);
+    }
+    const stat = fs.statSync(stagedFilePath);
+    const hasher = createHash('sha256');
+    const fd = fs.openSync(stagedFilePath, 'r');
+    try {
+      const chunkBuf = Buffer.allocUnsafe(65_536);
+      let pos = 0;
+      while (pos < stat.size) {
+        const bytesRead = fs.readSync(fd, chunkBuf, 0, Math.min(chunkBuf.length, stat.size - pos), pos);
+        if (bytesRead <= 0) break;
+        hasher.update(bytesRead === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, bytesRead));
+        pos += bytesRead;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    const hex = hasher.digest('hex');
+    const expectedRaw = opts?.expectedSha256 ?? opts?.expectedHash;
+    const expectedHex = expectedRaw ? String(expectedRaw).replace(/^sha256:/i, '').toLowerCase() : null;
+    if (expectedHex && hex !== expectedHex) {
+      try { fs.rmSync(stagedFilePath, { force: true }); } catch { /* ignore */ }
+      throw pigError('PIG_CONFLICT', `Blob SHA-256 verification failed on streaming import: expected ${expectedHex}, got ${hex}`, {
+        reason: 'blob_hash_mismatch',
+        expected: expectedHex,
+        actual: hex,
+      });
+    }
+
+    const versionId = `sha256:${hex}`;
+    const blobDir = path.join(this.blobsDir, hex.slice(0, 2));
+    const blobPath = path.join(blobDir, hex);
+    fs.mkdirSync(blobDir, { recursive: true });
+
+    if (!fs.existsSync(blobPath)) {
+      try {
+        fs.renameSync(stagedFilePath, blobPath);
+      } catch (err) {
+        if (!fs.existsSync(blobPath)) {
+          fs.copyFileSync(stagedFilePath, blobPath);
+        }
+        try { fs.rmSync(stagedFilePath, { force: true }); } catch { /* ignore */ }
+        if (!fs.existsSync(blobPath)) throw err;
+      }
+    } else {
+      try { fs.rmSync(stagedFilePath, { force: true }); } catch { /* ignore */ }
+    }
+
+    const mime = opts?.mimeType ?? 'application/octet-stream';
+    this.db.raw
+      .prepare(
+        'INSERT OR REPLACE INTO object_blobs(version_id, namespace, sha256_hex, size_bytes, mime, local_path) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(versionId, opts?.namespace ?? '', hex, stat.size, mime, blobPath);
+
+    if (opts?.namespace) {
+      const existingPl = this.db.raw
+        .prepare('SELECT role FROM placement WHERE namespace = ? AND version_id = ? AND node_id = ?')
+        .get(opts.namespace, versionId, this.nodeId) as { role: string } | undefined;
+      this.upsertLocalPlacement(opts.namespace, versionId, opts?.role ?? existingPl?.role ?? 'primary', 'complete');
+    }
+    this.db.raw
+      .prepare("UPDATE placement SET state = 'complete', updated_at = ? WHERE version_id = ? AND node_id = ? AND state = 'corrupt'")
+      .run(new Date().toISOString(), versionId, this.nodeId);
+    return { versionId, sha256Hex: hex, sizeBytes: stat.size, blobPath, path: blobPath, cid: versionId };
   }
 
   /** Public helper: resolve any pinned ObjectRef (including @v<hash16>) to a full sha256:<64hex> versionId. */

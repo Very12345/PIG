@@ -311,6 +311,7 @@ export class WorkflowEngine {
   private readonly streamWindows = new Map<string, Array<{ chunk: StreamChunkLike; ts: number }>>();
   private readonly loadedWindows = new Set<string>();
   private readonly streamListeners = new Map<string, Set<(chunk: StreamChunkLike) => void>>();
+  private maxStepConcurrency = 4;
 
   constructor(opts: WorkflowEngineOptions) {
     if (opts?.db) {
@@ -345,6 +346,9 @@ export class WorkflowEngine {
       this.defaultOfflineRequirement = opts.defaultOfflineRequirement;
     }
     if (typeof opts?.maxRetryAfterMs === 'number' && opts.maxRetryAfterMs > 0) this.maxRetryAfterMs = opts.maxRetryAfterMs;
+    if (typeof opts?.maxStepConcurrency === 'number' && Number.isFinite(opts.maxStepConcurrency) && opts.maxStepConcurrency >= 1) {
+      this.maxStepConcurrency = Math.floor(opts.maxStepConcurrency);
+    }
     this.maxBufferChunks = Math.max(1, opts?.maxBufferChunks ?? 200);
     this.bufferWindowMs = Math.max(1, opts?.bufferWindowMs ?? 60_000);
     if (opts?.transforms) {
@@ -362,6 +366,7 @@ export class WorkflowEngine {
     defaultLeaseTtlMs?: number;
     defaultStepTimeoutMs?: number;
     maxStepAttempts?: number;
+    maxStepConcurrency?: number;
   } = {}): void {
     if (typeof opts.defaultLeaseTtlMs === 'number' && Number.isFinite(opts.defaultLeaseTtlMs) && opts.defaultLeaseTtlMs > 0) {
       this.defaultLeaseTtlMs = opts.defaultLeaseTtlMs;
@@ -371,6 +376,9 @@ export class WorkflowEngine {
     }
     if (typeof opts.maxStepAttempts === 'number' && Number.isFinite(opts.maxStepAttempts) && opts.maxStepAttempts >= 1) {
       this.defaultMaxStepAttempts = Math.floor(opts.maxStepAttempts);
+    }
+    if (typeof opts.maxStepConcurrency === 'number' && Number.isFinite(opts.maxStepConcurrency) && opts.maxStepConcurrency >= 1) {
+      this.maxStepConcurrency = Math.floor(opts.maxStepConcurrency);
     }
   }
 
@@ -478,7 +486,8 @@ export class WorkflowEngine {
     extra?: Record<string, unknown>,
   ): StreamChunkLike {
     const row = this.mustTaskRow(taskId);
-    const streamId = `${row.task_id}:${row.attempt_id}`;
+    const attemptId = String(row.attempt_id);
+    const streamId = `${row.task_id}:${attemptId}`;
     const now = Date.now();
     const chunk = this.db.tx(() => {
       const maxRow = this.db.raw
@@ -487,6 +496,7 @@ export class WorkflowEngine {
       const chunkSeq = Number(maxRow.m) + 1;
       const ch: StreamChunkLike = {
         streamId,
+        attemptId,
         chunkSeq,
         type,
         payload,
@@ -648,6 +658,9 @@ export class WorkflowEngine {
           description: dag?.description,
           requiresLease: Boolean(dag?.requiresLease || (dag as any)?.lease),
           preflight: dag?.preflight,
+          ...(typeof dag?.maxConcurrency === 'number' && Number.isFinite(dag.maxConcurrency) && dag.maxConcurrency >= 1
+            ? { maxConcurrency: Math.floor(dag.maxConcurrency) }
+            : {}),
           edgeConditions,
         };
 
@@ -1640,21 +1653,91 @@ export class WorkflowEngine {
       }
       let lastOutput: any = persistedInit.lastOutput;
 
-      for (const stepIndex of topo) {
-        const step = steps[stepIndex];
+      const maxConcurrency = Math.max(
+        1,
+        Math.floor(
+          opts?.maxConcurrency ??
+            (typeof meta?.maxConcurrency === 'number' ? meta.maxConcurrency : undefined) ??
+            this.maxStepConcurrency,
+        ),
+      );
+      const completed = new Set<number>();
+      const remaining = [...topo];
+
+      while (remaining.length > 0) {
         const freshTask = this.mustTaskRow(taskId);
         if (Number(freshTask.cancel_requested) === 1 || runAc.signal.aborted) {
           return this.finalizeCancelled(taskId, fencingToken, stepResults);
         }
-
         if (requiresLease) this.assertFencing(taskId, fencingToken);
+
+        // Phase A: resolve any already-persisted succeeded/skipped steps or branch-skipped steps whose dependencies are complete.
+        let progressedSync = true;
+        while (progressedSync && remaining.length > 0) {
+          progressedSync = false;
+          for (let idx = 0; idx < remaining.length; ) {
+            const stepIndex = remaining[idx]!;
+            const step = steps[stepIndex];
+            const deps = Array.isArray(step.dependsOn) ? (step.dependsOn as number[]) : [];
+            if (!deps.every((d) => completed.has(d))) {
+              idx++;
+              continue;
+            }
+            const stepRow = this.db.raw
+              .prepare('SELECT * FROM wf_steps WHERE task_id = ? AND step_index = ?')
+              .get(taskId, stepIndex) as any;
+            if (stepRow.status === 'succeeded') {
+              const out = safeJsonParse(stepRow.output_json, undefined);
+              stepResults[stepIndex] = out;
+              lastOutput = out;
+              completed.add(stepIndex);
+              remaining.splice(idx, 1);
+              progressedSync = true;
+              continue;
+            }
+            if (stepRow.status === 'skipped') {
+              completed.add(stepIndex);
+              remaining.splice(idx, 1);
+              progressedSync = true;
+              continue;
+            }
+            const skipDecision = this.evaluateBranchSkip(steps, meta, stepIndex, stepResults, branchSkipped);
+            if (skipDecision.skip) {
+              this.persistBranchSkippedStep(taskId, stepIndex, skipDecision.reason ?? 'condition_not_met', fencingToken);
+              branchSkipped.add(stepIndex);
+              completed.add(stepIndex);
+              remaining.splice(idx, 1);
+              progressedSync = true;
+              continue;
+            }
+            idx++;
+          }
+        }
+        if (remaining.length === 0) break;
+
+        // Collect all runnable steps in the current topological wave (all dependsOn satisfied).
+        const readyWave: number[] = [];
+        for (const stepIndex of remaining) {
+          const step = steps[stepIndex];
+          const deps = Array.isArray(step.dependsOn) ? (step.dependsOn as number[]) : [];
+          if (deps.every((d) => completed.has(d))) {
+            readyWave.push(stepIndex);
+            if (readyWave.length >= maxConcurrency) break;
+          }
+        }
+        if (readyWave.length === 0) {
+          throw new PigException('PIG_INTERNAL', `Workflow DAG deadlock: no ready steps among [${remaining.join(', ')}]`);
+        }
+
+        const firstStepIndex = readyWave[0]!;
+        const firstStep = steps[firstStepIndex];
         if (this.isDeadlineExceeded(freshTask.deadline)) {
           if (String(freshTask.checkpoint_support ?? 'step') === 'none') {
             return this.persistFailure(
               taskId,
-              step,
-              stepIndex,
-              new PigException('PIG_TIMEOUT', `Task deadline ${freshTask.deadline} exceeded before step ${stepIndex}`, {
+              firstStep,
+              firstStepIndex,
+              new PigException('PIG_TIMEOUT', `Task deadline ${freshTask.deadline} exceeded before step ${firstStepIndex}`, {
                 retryable: false,
                 details: { deadlineExceeded: true, deadline: String(freshTask.deadline) },
               }),
@@ -1662,77 +1745,115 @@ export class WorkflowEngine {
               stepResults,
             );
           }
-          return await this.persistCheckpointPause(taskId, step, stepIndex, 'deadline_exceeded', 'PIG_DEADLINE_EXCEEDED', fencingToken, {
+          return await this.persistCheckpointPause(taskId, firstStep, firstStepIndex, 'deadline_exceeded', 'PIG_DEADLINE_EXCEEDED', fencingToken, {
             extraContext: { deadlineExceeded: true, deadline: String(freshTask.deadline ?? '') },
           });
         }
-        const stepRow = this.db.raw
-          .prepare('SELECT * FROM wf_steps WHERE task_id = ? AND step_index = ?')
-          .get(taskId, stepIndex) as any;
-        if (stepRow.status === 'succeeded') {
-          const out = safeJsonParse(stepRow.output_json, undefined);
-          stepResults[stepIndex] = out;
-          lastOutput = out;
-          continue;
+
+        // Execute ready wave: single step runs directly, multi-step independent wave executes concurrently via Promise.all.
+        const waveSnapshotResults: Record<number, any> = { ...stepResults };
+        const waveLastOutput = lastOutput;
+        type WaveEntry =
+          | { stepIndex: number; ok: true; outcome: Awaited<ReturnType<WorkflowEngine['runStepWithRetries']>> }
+          | { stepIndex: number; ok: false; error: unknown };
+
+        const runOne = async (stepIndex: number): Promise<WaveEntry> => {
+          const step = steps[stepIndex];
+          try {
+            const outcome = await this.runStepWithRetries(taskId, step, stepIndex, {
+              fencingToken,
+              requiresLease,
+              signal: runAc.signal,
+              caller: opts?.caller,
+              runInput,
+              goal,
+              stepResults: readyWave.length === 1 ? stepResults : { ...waveSnapshotResults },
+              resumeParams,
+              authResume,
+              getLastOutput: () => (readyWave.length === 1 ? lastOutput : waveLastOutput),
+              onStepOutput: (out) => {
+                if (readyWave.length === 1) lastOutput = out;
+              },
+            });
+            return { stepIndex, ok: true, outcome };
+          } catch (error) {
+            return { stepIndex, ok: false, error };
+          }
+        };
+
+        const waveEntries: WaveEntry[] =
+          readyWave.length === 1
+            ? [await runOne(readyWave[0]!)]
+            : await Promise.all(readyWave.map((stepIndex) => runOne(stepIndex)));
+
+        // Record all succeeded sibling steps first (deterministic order) so their persisted outputs are never lost.
+        const readySet = new Set<number>();
+        for (const entry of waveEntries) {
+          if (entry.ok && entry.outcome.outcome === 'succeeded') {
+            stepResults[entry.stepIndex] = entry.outcome.output;
+            lastOutput = entry.outcome.output;
+            completed.add(entry.stepIndex);
+            readySet.add(entry.stepIndex);
+          }
         }
-        if (stepRow.status === 'skipped') {
-          continue;
+        if (readySet.size > 0) {
+          for (let i = remaining.length - 1; i >= 0; i--) {
+            if (readySet.has(remaining[i]!)) remaining.splice(i, 1);
+          }
         }
 
-        const skipDecision = this.evaluateBranchSkip(steps, meta, stepIndex, stepResults, branchSkipped);
-        if (skipDecision.skip) {
-          this.persistBranchSkippedStep(taskId, stepIndex, skipDecision.reason ?? 'condition_not_met', fencingToken);
-          branchSkipped.add(stepIndex);
-          continue;
+        // Handle any exception or non-succeeded outcome in deterministic priority order:
+        // thrown error (lease_lost / unexpected) -> cancelled -> uncertain -> paused_* -> failed.
+        const thrownEntry = waveEntries.find((e): e is Extract<WaveEntry, { ok: false }> => !e.ok);
+        if (thrownEntry) {
+          const pig = toPigException(thrownEntry.error);
+          if (pig.code === 'PIG_LEASE_LOST') {
+            if (opts?.fencingToken !== undefined) throw pig;
+            return await this.persistCheckpointPause(
+              taskId,
+              steps[thrownEntry.stepIndex],
+              thrownEntry.stepIndex,
+              'lease_lost',
+              pig.code,
+              fencingToken,
+              { extraContext: { leaseLost: true }, skipFencingCheck: true },
+            );
+          }
+          throw thrownEntry.error;
         }
 
-        try {
-          const outcome = await this.runStepWithRetries(taskId, step, stepIndex, {
-            fencingToken,
-            requiresLease,
-            signal: runAc.signal,
-            caller: opts?.caller,
-            runInput,
-            goal,
-            stepResults,
-            resumeParams,
-            authResume,
-            getLastOutput: () => lastOutput,
-            onStepOutput: (out) => {
-              lastOutput = out;
-            },
-          });
-
+        const nonSucceeded = waveEntries
+          .filter((e): e is Extract<WaveEntry, { ok: true }> => e.ok && e.outcome.outcome !== 'succeeded');
+        if (nonSucceeded.length > 0) {
+          const rank = (k: string): number =>
+            k === 'cancelled' ? 0
+              : k === 'uncertain' ? 1
+                : k === 'paused_input_required' ? 2
+                  : k === 'paused_auth_required' ? 3
+                    : k === 'paused_checkpoint' ? 4
+                      : 5;
+          nonSucceeded.sort((a, b) => rank(a.outcome.outcome) - rank(b.outcome.outcome) || a.stepIndex - b.stepIndex);
+          const chosen = nonSucceeded[0]!;
+          const step = steps[chosen.stepIndex];
+          const outcome = chosen.outcome;
           if (outcome.outcome === 'cancelled') {
             return this.finalizeCancelled(taskId, fencingToken, stepResults);
           }
           if (outcome.outcome === 'paused_input_required') {
-            return this.persistInputRequiredPause(taskId, step, stepIndex, outcome, fencingToken);
+            return this.persistInputRequiredPause(taskId, step, chosen.stepIndex, outcome, fencingToken);
           }
           if (outcome.outcome === 'paused_auth_required') {
-            return this.persistAuthRequiredPause(taskId, step, stepIndex, outcome, fencingToken);
+            return this.persistAuthRequiredPause(taskId, step, chosen.stepIndex, outcome, fencingToken);
           }
           if (outcome.outcome === 'uncertain') {
-            return this.persistUncertainPause(taskId, step, stepIndex, outcome.error, fencingToken);
+            return this.persistUncertainPause(taskId, step, chosen.stepIndex, outcome.error, fencingToken);
           }
           if (outcome.outcome === 'paused_checkpoint') {
-            return await this.persistCheckpointPause(taskId, step, stepIndex, outcome.deferredReason, outcome.errorCode, fencingToken);
+            return await this.persistCheckpointPause(taskId, step, chosen.stepIndex, outcome.deferredReason, outcome.errorCode, fencingToken);
           }
           if (outcome.outcome === 'failed') {
-            return this.persistFailure(taskId, step, stepIndex, outcome.error, fencingToken, stepResults);
+            return this.persistFailure(taskId, step, chosen.stepIndex, outcome.error, fencingToken, stepResults);
           }
-          stepResults[stepIndex] = outcome.output;
-          lastOutput = outcome.output;
-        } catch (err) {
-          const pig = toPigException(err);
-          if (pig.code === 'PIG_LEASE_LOST') {
-            if (opts?.fencingToken !== undefined) throw pig;
-            return await this.persistCheckpointPause(taskId, step, stepIndex, 'lease_lost', pig.code, fencingToken, {
-              extraContext: { leaseLost: true },
-              skipFencingCheck: true,
-            });
-          }
-          throw err;
         }
       }
 

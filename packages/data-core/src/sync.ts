@@ -40,6 +40,10 @@ export interface SyncWithPeerOptions {
   includeHistoryBlobs?: boolean;
   /** Explicit caller principal carried to peer for ACL verification. */
   principal?: string;
+  /** Prefer binary chunked Range streaming into `.part` with resume (default true; falls back to JSON base64 for older peers). */
+  streamBlobs?: boolean;
+  /** Chunk size in bytes for resumable `.part` streaming blob pulls (default 256 KiB). */
+  blobChunkBytes?: number;
 }
 
 export interface PendingBlobInfo {
@@ -117,11 +121,24 @@ export type SyncHttpHandler = (req: {
   headers?: Record<string, unknown>;
   principal?: string;
   remoteAddress?: string;
-}) => Promise<{ status: number; body: any }>;
+}) => Promise<{ status: number; body: any; binaryBody?: Buffer; headers?: Record<string, string> }>;
 
 export interface SyncHttpHandlerOptions {
   authorizeSync?: AuthorizeSyncFn;
   requireSyncAuth?: boolean;
+  /** Enable raw binary octet-stream + HTTP 206 Range responses on GET /v1/data/sync/blob. */
+  supportsBinaryStream?: boolean;
+}
+
+function headerValue(headers: Record<string, unknown> | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() !== target) continue;
+    if (Array.isArray(v)) return typeof v[0] === 'string' ? v[0] : undefined;
+    if (typeof v === 'string') return v;
+  }
+  return undefined;
 }
 
 const STATUS_BY_CODE: Record<string, number> = {
@@ -283,7 +300,7 @@ export function createSyncHttpHandler(dataCore: DataCore, opts?: SyncHttpHandler
     headers?: Record<string, unknown>;
     principal?: string;
     remoteAddress?: string;
-  }): Promise<{ status: number; body: any }> => {
+  }): Promise<{ status: number; body: any; binaryBody?: Buffer; headers?: Record<string, string> }> => {
     try {
       const method = String(req.method || 'GET').toUpperCase();
       const u = new URL(req.url || '/', 'http://127.0.0.1');
@@ -402,6 +419,74 @@ export function createSyncHttpHandler(dataCore: DataCore, opts?: SyncHttpHandler
         if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
           throw new PigException('PIG_NOT_FOUND', `Blob not found in local CAS: sha256:${hex}`);
         }
+        const rangeHeader = headerValue(req.headers, 'range');
+        const acceptHeader = headerValue(req.headers, 'accept') ?? '';
+        const wantsBinary =
+          handlerOpts?.supportsBinaryStream === true &&
+          (u.searchParams.get('stream') === '1' ||
+            Boolean(rangeHeader) ||
+            acceptHeader.toLowerCase().includes('application/octet-stream'));
+
+        if (wantsBinary) {
+          const stat = fs.statSync(filePath);
+          const totalSize = stat.size;
+          let start = 0;
+          let end = totalSize > 0 ? totalSize - 1 : 0;
+          let partial = false;
+          if (rangeHeader) {
+            const m = rangeHeader.trim().match(/^bytes=(\d+)-(\d*)$/i);
+            if (!m) {
+              return {
+                status: 416,
+                headers: { 'content-range': `bytes */${totalSize}`, 'accept-ranges': 'bytes' },
+                body: { ok: false, error: { code: 'PIG_INVALID_ARGUMENT', message: `Invalid Range header: ${rangeHeader}` } },
+              };
+            }
+            start = Number(m[1]);
+            end = m[2] ? Math.min(Number(m[2]), Math.max(0, totalSize - 1)) : Math.max(0, totalSize - 1);
+            if (totalSize === 0 && start === 0) {
+              partial = false;
+            } else if (start >= totalSize || start > end) {
+              return {
+                status: 416,
+                headers: { 'content-range': `bytes */${totalSize}`, 'accept-ranges': 'bytes' },
+                body: { ok: false, error: { code: 'PIG_INVALID_ARGUMENT', message: `Range not satisfiable for size ${totalSize}` } },
+              };
+            } else {
+              partial = true;
+            }
+          }
+          const sliceLen = totalSize === 0 ? 0 : end - start + 1;
+          const sliceBuf = Buffer.allocUnsafe(sliceLen);
+          if (sliceLen > 0) {
+            const fd = fs.openSync(filePath, 'r');
+            try {
+              let copied = 0;
+              while (copied < sliceLen) {
+                const n = fs.readSync(fd, sliceBuf, copied, sliceLen - copied, start + copied);
+                if (n <= 0) break;
+                copied += n;
+              }
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
+          const headers: Record<string, string> = {
+            'content-type': 'application/octet-stream',
+            'accept-ranges': 'bytes',
+            'content-length': String(sliceBuf.length),
+            'x-blob-size': String(totalSize),
+            'x-blob-sha256': hex,
+          };
+          if (partial) headers['content-range'] = `bytes ${start}-${end}/${totalSize}`;
+          return {
+            status: partial ? 206 : 200,
+            headers,
+            binaryBody: sliceBuf,
+            body: null,
+          };
+        }
+
         const buf = dataCore.getBlobByVersion(`sha256:${hex}`, { allowUnpinned: true });
         return {
           status: 200,
@@ -812,46 +897,132 @@ export async function runDataSync(
       });
     }
 
-    // ---- Phase 2: Blob fetch (only head blobs by default). Integrity failure rolls back & rejects; transient keeps meta. ----
+    // ---- Phase 2: Blob fetch (only head blobs by default). Supports streaming `.part` chunked resume with JSON base64 fallback. ----
+    const preferStreaming = opts.streamBlobs !== false;
+    const chunkBytes = Math.max(1024, Math.floor(opts.blobChunkBytes ?? 256 * 1024));
     for (const item of staged) {
       for (const { hex, versionId } of item.neededHexes) {
+        const partDir = path.join(core.blobsDir, hex.slice(0, 2));
+        const partPath = path.join(partDir, `${hex}.part`);
         try {
-          const blobRes = await (async () => {
-            const q = new URLSearchParams({
-              hash: hex,
-              ns,
-              objectId: item.objectId,
-              versionId,
-              principal: callerPrincipal,
-            });
-            const pathWithQuery = `/v1/data/sync/blob?${q.toString()}`;
-            return fetchWithTimeout(
+          const q = new URLSearchParams({
+            hash: hex,
+            ns,
+            objectId: item.objectId,
+            versionId,
+            principal: callerPrincipal,
+            ...(preferStreaming ? { stream: '1' } : {}),
+          });
+          const pathWithQuery = `/v1/data/sync/blob?${q.toString()}`;
+
+          if (preferStreaming) {
+            fs.mkdirSync(partDir, { recursive: true });
+            let offset = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+            let totalSize: number | null = null;
+            let fellBackToJson = false;
+
+            while (totalSize === null || offset < totalSize) {
+              const rangeEnd = offset + chunkBytes - 1;
+              const reqHeaders: Record<string, string> = {
+                ...buildHeaders('GET', '/v1/data/sync/blob'),
+                accept: 'application/octet-stream, application/json',
+                range: `bytes=${offset}-${rangeEnd}`,
+              };
+              let blobRes: Response;
+              try {
+                blobRes = await fetchWithTimeout(
+                  fetchImpl,
+                  `${base}${pathWithQuery}`,
+                  { method: 'GET', headers: reqHeaders },
+                  blobTimeoutMs,
+                );
+              } catch (fetchErr) {
+                const st = (fetchErr as { details?: { status?: number } })?.details?.status;
+                if (st === 416 && offset > 0) {
+                  // Local `.part` was larger than remote blob (stale partial); restart cleanly from 0 once.
+                  try { fs.rmSync(partPath, { force: true }); } catch { /* ignore */ }
+                  offset = 0;
+                  totalSize = null;
+                  continue;
+                }
+                throw fetchErr;
+              }
+              const hdrs = blobRes.headers as unknown as { get?: (k: string) => string | null };
+              const ctype = (hdrs?.get?.('content-type') ?? '').toLowerCase();
+
+              if (!ctype.includes('octet-stream')) {
+                // Peer returned legacy JSON base64 response: clean up any partial file and import directly.
+                try { fs.rmSync(partPath, { force: true }); } catch { /* ignore */ }
+                const bj = (await blobRes.json()) as { dataBase64?: string; base64?: string };
+                const b64 = bj.dataBase64 ?? bj.base64;
+                if (typeof b64 !== 'string') {
+                  throw new PigException('PIG_UPSTREAM_ERROR', 'Sync blob JSON response missing dataBase64');
+                }
+                const buf = Buffer.from(b64, 'base64');
+                core.importBlob(buf, { expectedHash: hex, namespace: ns, mimeType: item.meta.mimeType, role: 'replica' });
+                fellBackToJson = true;
+                break;
+              }
+
+              const chunkBuf = Buffer.from(await blobRes.arrayBuffer());
+              const contentRange = hdrs?.get?.('content-range') ?? '';
+              const rangeMatch = contentRange.match(/^bytes\s+(\d+)-(\d+)\/(\d+)$/i);
+              const xBlobSize = Number(hdrs?.get?.('x-blob-size') ?? '');
+
+              if (blobRes.status === 206 && rangeMatch) {
+                const srvStart = Number(rangeMatch[1]);
+                const srvTotal = Number(rangeMatch[3]);
+                if (srvStart !== offset) {
+                  throw new PigException('PIG_UPSTREAM_ERROR', `Unexpected Content-Range start ${srvStart} != ${offset}`);
+                }
+                totalSize = srvTotal;
+                fs.appendFileSync(partPath, chunkBuf);
+                offset += chunkBuf.length;
+                if (chunkBuf.length === 0 && offset < totalSize) {
+                  throw new PigException('PIG_UPSTREAM_ERROR', 'Zero-length 206 chunk during streaming blob sync');
+                }
+              } else {
+                // Full 200 octet-stream body (peer ignored Range or blob is empty).
+                fs.writeFileSync(partPath, chunkBuf);
+                totalSize = Number.isFinite(xBlobSize) && xBlobSize >= 0 ? xBlobSize : chunkBuf.length;
+                offset = chunkBuf.length;
+                break;
+              }
+            }
+
+            if (!fellBackToJson) {
+              // Streaming SHA-256 verification + atomic rename `.part` -> CAS final path.
+              core.importBlobFile(partPath, { expectedHash: hex, namespace: ns, mimeType: item.meta.mimeType, role: 'replica' });
+            }
+          } else {
+            const blobRes = await fetchWithTimeout(
               fetchImpl,
               `${base}${pathWithQuery}`,
               { method: 'GET', headers: buildHeaders('GET', '/v1/data/sync/blob') },
               blobTimeoutMs,
             );
-          })();
-          const ctype = (blobRes.headers as unknown as { get?: (k: string) => string | null })?.get?.('content-type') ?? '';
-          let buf: Buffer;
-          if (ctype.includes('octet-stream')) {
-            buf = Buffer.from(await blobRes.arrayBuffer());
-          } else {
-            const bj = (await blobRes.json()) as { dataBase64?: string; base64?: string };
-            const b64 = bj.dataBase64 ?? bj.base64;
-            if (typeof b64 !== 'string') {
-              throw new PigException('PIG_UPSTREAM_ERROR', 'Sync blob JSON response missing dataBase64');
+            const ctype = (blobRes.headers as unknown as { get?: (k: string) => string | null })?.get?.('content-type') ?? '';
+            let buf: Buffer;
+            if (ctype.includes('octet-stream')) {
+              buf = Buffer.from(await blobRes.arrayBuffer());
+            } else {
+              const bj = (await blobRes.json()) as { dataBase64?: string; base64?: string };
+              const b64 = bj.dataBase64 ?? bj.base64;
+              if (typeof b64 !== 'string') {
+                throw new PigException('PIG_UPSTREAM_ERROR', 'Sync blob JSON response missing dataBase64');
+              }
+              buf = Buffer.from(b64, 'base64');
             }
-            buf = Buffer.from(b64, 'base64');
+            core.importBlob(buf, { expectedHash: hex, namespace: ns, mimeType: item.meta.mimeType, role: 'replica' });
           }
-          // Verify sha256 before writing into local CAS; mismatch throws PIG_CONFLICT and writes nothing.
-          core.importBlob(buf, { expectedHash: hex, namespace: ns, mimeType: item.meta.mimeType, role: 'replica' });
+
           pulledBlobs++;
           pendingBlobsMap.delete(`${item.objectId}:${versionId}`);
         } catch (err) {
           const e = err as { code?: string; details?: { reason?: unknown } };
           const isHashMismatch = e?.code === 'PIG_CONFLICT' || e?.details?.reason === 'blob_hash_mismatch';
           if (isHashMismatch || isIntegrityError(err)) {
+            try { fs.rmSync(partPath, { force: true }); } catch { /* ignore */ }
             // Integrity/tamper failure: if we created a placeholder meta for a brand-new object, remove it so tampered
             // content never appears in local file listings; never persist corrupt bytes.
             if (item.isNew) {
@@ -863,7 +1034,7 @@ export async function runDataSync(
             }
             throw err;
           }
-          // Transient failure (timeout, offline, HTTP 503): KEEP metadata visible locally and record pending blob fetch.
+          // Transient failure (timeout, offline, HTTP 503): KEEP `.part` on disk for resume and record pending blob fetch.
           pendingBlobsMap.set(`${item.objectId}:${versionId}`, {
             objectId: item.objectId,
             versionId,

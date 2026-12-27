@@ -317,10 +317,21 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         if (rawSync.trim()) {
           try { parsedBody = JSON.parse(rawSync); } catch { throw new PigException('PIG_INVALID_ARGUMENT', '同步请求 body 不是合法 JSON'); }
         }
-        const syncHandler = createSyncHttpHandler(runtime.data);
+        const syncHandler = createSyncHttpHandler(runtime.data, { supportsBinaryStream: true });
         // Authenticated SAS peer nodes act as the trusted grid 'core' principal for shared namespaces; never trust query/body principal spoofing.
         const syncPrincipal = v.nodeId ? 'core' : undefined;
         const out = await syncHandler({ method, url: req.url || pathname, body: parsedBody, headers: req.headers as Record<string, unknown>, principal: syncPrincipal });
+        if (out.binaryBody) {
+          res.statusCode = out.status;
+          if (out.headers) {
+            for (const [k, hv] of Object.entries(out.headers)) res.setHeader(k, hv);
+          }
+          res.end(out.binaryBody);
+          return;
+        }
+        if (out.headers) {
+          for (const [k, hv] of Object.entries(out.headers)) res.setHeader(k, hv);
+        }
         sendJson(res, out.status, out.body);
         return;
       }
