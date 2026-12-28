@@ -94,7 +94,8 @@ function writeNodeNetworkGuard(sandboxDir: string, policy: 'deny' | 'allowlist',
     'if (tls.TLSSocket && tls.TLSSocket.prototype.connect) tls.TLSSocket.prototype.connect = guardedConnect(tls.TLSSocket.prototype.connect);',
     'dgram.Socket.prototype.send = function(...args) { const cb = args.find(a => typeof a === "function"); const err = blockErr("PIG_NETWORK_FORBIDDEN: UDP send blocked by sandbox policy"); if (cb) { process.nextTick(() => cb(err)); return; } throw err; };',
     'if (typeof globalThis.fetch === "function") { const origFetch = globalThis.fetch.bind(globalThis); globalThis.fetch = function(input, init) { let h = ""; try { const u = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url); h = u.hostname; } catch { return Promise.reject(blockErr("PIG_NETWORK_FORBIDDEN: invalid fetch URL")); } if (!hostAllowed(h)) return Promise.reject(blockErr("PIG_NETWORK_FORBIDDEN: fetch to " + h + " blocked by sandbox policy")); return origFetch(input, init); }; }',
-    'if (cfg.policy === "deny") { for (const k of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) { if (typeof cp[k] === "function") cp[k] = function() { throw blockErr("PIG_SANDBOX_SPAWN_FORBIDDEN: child_process disabled in network-denied sandbox", "PIG_SANDBOX_SPAWN_FORBIDDEN"); }; } }',
+    // Guard file is only loaded under restricted policies (deny/allowlist): block child_process in both so curl cannot bypass allowlist.
+    'for (const k of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) { if (typeof cp[k] === "function") cp[k] = function() { throw blockErr("PIG_SANDBOX_SPAWN_FORBIDDEN: child_process disabled in restricted network sandbox", "PIG_SANDBOX_SPAWN_FORBIDDEN"); }; }',
   ];
   fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
   return filePath;
@@ -154,15 +155,13 @@ function pythonSandboxRunnerSource(policy: 'deny' | 'allowlist', allowlist: stri
     '_pig_wrap_socket_method("connect", 0)',
     '_pig_wrap_socket_method("connect_ex", 0)',
     '_pig_wrap_socket_method("sendto", -1)',
-    ...(policy === 'deny' ? [
-      'import subprocess as _pig_subprocess, os as _pig_os',
-      'def _pig_block_spawn(*a, **k): raise PermissionError("PIG_SANDBOX_SPAWN_FORBIDDEN: child_process disabled in network-denied sandbox")',
-      '_pig_subprocess.Popen = _pig_block_spawn',
-      'for _pig_n in ("system", "popen", "startfile", "posix_spawn", "posix_spawnp",',
-      '               "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",',
-      '               "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe"):',
-      '    if hasattr(_pig_os, _pig_n): setattr(_pig_os, _pig_n, _pig_block_spawn)',
-    ] : []),
+    'import subprocess as _pig_subprocess, os as _pig_os',
+    'def _pig_block_spawn(*a, **k): raise PermissionError("PIG_SANDBOX_SPAWN_FORBIDDEN: child_process disabled in restricted network sandbox")',
+    '_pig_subprocess.Popen = _pig_block_spawn',
+    'for _pig_n in ("system", "popen", "startfile", "posix_spawn", "posix_spawnp",',
+    '               "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",',
+    '               "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe"):',
+    '    if hasattr(_pig_os, _pig_n): setattr(_pig_os, _pig_n, _pig_block_spawn)',
     'def _pig_main():',
     '    import os, sys, tokenize, types',
     '    if len(sys.argv) < 2: raise SystemExit("pig-sandbox-runner: missing script path")',
