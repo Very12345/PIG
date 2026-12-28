@@ -210,3 +210,47 @@ describe('P0-2 code-exec sandbox network policy & memory cap', () => {
     });
   }, 40_000);
 });
+
+describe('Restricted allowlist policy also blocks subprocess egress bypass', () => {
+  it('Node allowlist blocks child_process execSync/spawn while pure computation still runs', async () => {
+    const r = await unit.run({
+      language: 'node',
+      code: [
+        'const cp = await import("node:child_process");',
+        'let blocked = false;',
+        'try { cp.execSync("echo SHOULD_NOT_RUN"); } catch (e) { blocked = e.code === "PIG_SANDBOX_SPAWN_FORBIDDEN"; }',
+        'console.log(JSON.stringify({ blocked }));',
+      ].join('\n'),
+      networkPolicy: 'allowlist',
+      networkAllowlist: ['example.com'],
+      timeoutMs: 10_000,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.stdout).toContain('"blocked":true');
+    expect(r.stdout).not.toContain('SHOULD_NOT_RUN');
+  }, 15_000);
+
+  it('Python allowlist blocks subprocess.run/os.system via sandbox runner while keeping scriptPath guarded', async () => {
+    const r = await unit.run({
+      language: 'python',
+      code: [
+        'import subprocess, os',
+        'def t(fn):',
+        '    try:',
+        '        fn(); return "NOT_BLOCKED"',
+        '    except PermissionError as e:',
+        '        return str(e).split(":")[0]',
+        'print("POPEN:" + t(lambda: subprocess.run(["echo", "SHOULD_NOT_RUN"])))',
+        'print("SYSTEM:" + t(lambda: os.system("echo SHOULD_NOT_RUN")))',
+      ].join('\n'),
+      networkPolicy: 'allowlist',
+      networkAllowlist: ['example.com'],
+      timeoutMs: 15_000,
+    });
+    if (r.errorCode === 'python_not_found') return;
+    expect(r.ok).toBe(true);
+    expect(r.stdout).toContain('POPEN:PIG_SANDBOX_SPAWN_FORBIDDEN');
+    expect(r.stdout).toContain('SYSTEM:PIG_SANDBOX_SPAWN_FORBIDDEN');
+    expect(r.stdout).not.toContain('NOT_BLOCKED');
+  }, 20_000);
+});

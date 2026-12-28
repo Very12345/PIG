@@ -61,7 +61,7 @@ node scripts/audit-adr.mjs --json # ADR 静态审计（--json 只写 stdout，�
 | Android 悬浮窗与壳 | `FloatingPetService.kt`、`MarkdownSpannable.kt`、`MainActivity.kt`、`AndroidManifest.xml` | 前台服务 `specialUse` 合规性（targetSdk 34）；手动关闭悬浮猪后不再自动拉起；WebView `onPermissionRequest` 仅放行可信源 origin；外部 Intent `base_url` 仅允许私网/Tailscale/回环地址 |
 | L2 非回环 TLS | `packages/runtime/src/node-tls-identity.ts`、`node-runtime.ts`（`startL2RpcServer`/`resolvePinnedL2TlsOptions`）、`capability.ts`（`h2s://`） | 纯 Node ASN.1 DER 证书生成正确性；证书公钥必须等于 SAS 互信 Ed25519 公钥（`ca: [peerCertPem]` + `servername:'pig-node'`）；回环保留 h2c 兼容性边界 |
 | H2 假成功修复 | `packages/protocol/src/h2-client.ts` | 未收到 `:status` 响应头即流结束现在拒绝；非 2xx 空 body 拒绝 |
-| 代码沙箱网络策略 | `units/code-exec/src/index.ts` | `networkPolicy:'deny'` 同时禁用 `child_process` 防 `curl` 绕过；`allowlist` 参数数组解包正确性；**已知边界：当前为 Node/Python 解释器运行时层拦截，非内核 seccomp/namespace 硬隔离** |
+| 代码沙箱网络策略 | `units/code-exec/src/index.ts` | 受限网络策略（`deny` 与 `allowlist`）均禁用 `child_process`/`subprocess` 防 `curl` 绕过；`allowlist` 参数数组解包正确性；Python 走独立 runner 脚本守卫 `scriptPath` 与 `__future__`；**已知边界：当前为 Node/Python 解释器运行时层拦截（`_socket`/`ctypes` 除外），非内核 seccomp/namespace 硬隔离** |
 | 矩阵 12 项覆盖度 | `packages/runtime/src/matrix-acceptance.ts`、`scenario-bridge.ts` | 12 项 key 与矩阵 16.1 对齐；离线降级/恢复未做故障注入时如实 `unverified`；`policyAuditCount` 时间窗口统计是否合理 |
 
 ---
