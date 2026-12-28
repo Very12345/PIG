@@ -8,6 +8,27 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { PigException } from '@pig/contract';
 
+/**
+ * Windows 实时防护/索引扫描刚写入的文件或目录时会短暂持有句柄，使原子改名报 EPERM/EBUSY。
+ * 仅对 Windows 的这两种瞬时错误做有界退避重试；其余错误与非 Windows 平台立即原样抛出，超限不吞错。
+ */
+export function renameSyncWithRetry(from: string, to: string): void {
+  const maxRetries = 8;
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      const transient = process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY');
+      if (!transient || attempt >= maxRetries) throw err;
+      const delayMs = Math.min(500, 50 * (2 ** attempt));
+      Atomics.wait(sleepBuf, 0, 0, delayMs);
+    }
+  }
+}
+
 const READONLY_PERMISSION_WHITELIST = new Set([
   'fs.read',
   'memory.read',
@@ -175,7 +196,7 @@ export class PackageManager {
     fs.mkdirSync(this.unitRoot(unitId), { recursive: true });
     const tmp = `${this.currentPath(unitId)}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(ptr, null, 2), 'utf8');
-    fs.renameSync(tmp, this.currentPath(unitId));
+    renameSyncWithRetry(tmp, this.currentPath(unitId));
   }
 
   private readInstalledDependencies(): Record<string, string[]> {
@@ -305,7 +326,7 @@ export class PackageManager {
     if (fs.existsSync(versionDir)) {
       fs.rmSync(versionDir, { recursive: true, force: true });
     }
-    fs.renameSync(staging, versionDir);
+    renameSyncWithRetry(staging, versionDir);
 
     const prevCurrent = this.readCurrent(unitId);
     const prevVersion = prevCurrent?.version && prevCurrent.version !== version
