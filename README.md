@@ -294,7 +294,8 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
    - 在本机（回环）调用 `POST http://127.0.0.1:17890/v1/mobile/pair/start` 获取 `pairingId` 与 **6 位 SAS 验证码**（5 分钟有效）。
    - 手机浏览器打开 `http://<电脑局域网IP>:17890/mobile/`，在配对界面输入该 SAS 码确认（对应 `POST /v1/mobile/pair/confirm`，请求体须带 `sasCode`）。
    - 确认成功后服务端签发设备 `Bearer Token`（**明文只返回这一次**，本地只存 SHA-256 哈希），手机端自动保存在浏览器本地存储中。
-   - Token 带细粒度 **scope**（如 `chat`、`voice`、`memory:read`、`memory:write`、`approvals:read`、`approvals:write`、`scenarios:run`、`plugins:read`、`plugins:manage`、`cores:read` 等）；读取接口与写入/管理接口分别校验对应 scope，越权调用返回 403。
+   - Token 带细粒度 **scope**（如 `chat`、`voice`、`memory:read`、`memory:write`、`approvals:read`、`approvals:write`、`scenarios:run`、`plugins:read`、`plugins:manage`、`cores:read` 等）；读取接口与写入/管理接口分别校验对应 scope，越权调用返回 403。非回环请求的 scope 统一按实际解析的 JSON body、query 与请求路径共同判定，`/v1/chat` 与 `/v1/pet/chat` 等聊天路径判定结果一致。
+   - `/v1/cores/inspect/:coreId` 的非只读 `action`（含未识别 `action` 及 `refreshTailscale: true`）只允许经 `POST` 执行且非回环需要 `admin` scope；携带此类 `action` 的 `GET` 一律返回 `403 PIG_FORBIDDEN`（本机回环同样拒绝），需改为 `POST` 并使用具备 `admin` scope 的凭据。
    - 互信节点之间通过各自 `nodeId` + Ed25519 公钥与 SAS 用户确认后写入 `peers` 互信表，跨机调用能力与数据同步不依赖手机 token。
 4. **跨机数据同步地址**：在节点配置/对等节点（`peers`）中填写对方可达的 `http://<IP>:17890` 基础地址即可走签名同步通道；建议仅在可信局域网或 Tailscale 私网内开放。
 

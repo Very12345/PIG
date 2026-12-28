@@ -11,7 +11,7 @@ import { McpServerBridge } from '@pig/adapter-mcp';
 import { A2AJsonRpcAdapter } from '@pig/adapter-a2a';
 import { AgUiStreamMapper } from '@pig/adapter-ag-ui';
 import { handleUiHttpRequest } from './ui-api.js';
-import { handleEcosystemHttpRequest, isLoopbackRequest, requiredScopeForRequest, requiredScopeForCapability } from './ecosystem-api.js';
+import { handleEcosystemHttpRequest, isLoopbackRequest, requiredScopeForRequest } from './ecosystem-api.js';
 
 const STATUS_BY_CODE: Record<string, number> = {
   PIG_INVALID_ARGUMENT: 400,
@@ -269,16 +269,23 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
             });
             return;
           }
-          let requiredScope = requiredScopeForRequest(method, pathname);
-          if (pathname === '/v1/capabilities/invoke') {
-            const rawCap = await readRawBody(req);
-            let capId = '';
-            try { capId = String(JSON.parse(rawCap)?.capabilityId || ''); } catch { /* invalid json handled downstream */ }
-            requiredScope = requiredScopeForCapability(capId);
-          } else if (method !== 'GET' && (pathname.startsWith('/v1/cores/inspect/') || pathname === '/v1/pet/chat' || pathname === '/v1/ui/chat')) {
-            const rawPeek = await readRawBody(req);
-            try { requiredScope = requiredScopeForRequest(method, pathname, JSON.parse(rawPeek || '{}')); } catch { /* invalid json handled downstream */ }
+          // 与下游 readRawBody/readJsonBody/readBody 共享同一份 _prefetchedRawBody，确保 scope 判定与实际路由输入一致
+          let parsedScopeBody: Record<string, any> | undefined;
+          if (method !== 'GET' && method !== 'HEAD') {
+            const rawScopeBody = await readRawBody(req);
+            if (rawScopeBody.trim()) {
+              try {
+                const parsed = JSON.parse(rawScopeBody);
+                parsedScopeBody = parsed !== null && typeof parsed === 'object' ? parsed as Record<string, any> : { value: parsed };
+              } catch {
+                // 非法 JSON 由下游路由统一返回 PIG_INVALID_ARGUMENT；此处不提前解析报错
+                parsedScopeBody = undefined;
+              }
+            } else {
+              parsedScopeBody = {};
+            }
           }
+          const requiredScope = requiredScopeForRequest(method, pathname, parsedScopeBody, url.searchParams);
           if (!ma.hasScope(authInfo, requiredScope)) {
             sendJson(res, 403, {
               ok: false,
