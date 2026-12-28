@@ -85,8 +85,21 @@ export function isLoopbackRequest(req: http.IncomingMessage): boolean {
 
 const INSPECT_READ_ONLY_ACTIONS = new Set(['get', 'list', 'query', 'get_config', 'status', 'inspect']);
 
+/** 合并后的 inspect 参数是否属于纯只读视图（未识别 action 与 refreshTailscale=true 均按非只读处理）。 */
+export function isReadOnlyInspectParams(params: Record<string, any> | undefined): boolean {
+  const p = params || {};
+  if (p.refreshTailscale === true) return false;
+  const action = typeof p.action === 'string' ? p.action.trim() : '';
+  return !action || INSPECT_READ_ONLY_ACTIONS.has(action);
+}
+
 /** 计算局域网移动设备访问 HTTP 路由所需的 scope；返回 'admin' 表示默认不开放给普通移动令牌。 */
-export function requiredScopeForRequest(method: string, pathname: string, body?: Record<string, any>): string {
+export function requiredScopeForRequest(
+  method: string,
+  pathname: string,
+  body?: Record<string, any>,
+  query?: URLSearchParams,
+): string {
   const m = method.toUpperCase();
   if (pathname.startsWith('/v1/mobile/pair/')) return 'admin';
   if (pathname.startsWith('/v1/mobile/devices')) return m === 'GET' ? 'cores:read' : 'admin';
@@ -103,6 +116,7 @@ export function requiredScopeForRequest(method: string, pathname: string, body?:
   }
   if (pathname.startsWith('/v1/chat/')) return 'chat';
   if (pathname.startsWith('/v1/pet/voice')) return 'voice';
+  if (pathname === '/v1/capabilities/invoke') return requiredScopeForCapability(String(body?.capabilityId || ''));
   if (pathname.startsWith('/v1/capabilities/invoke')) return 'chat';
   if (pathname.startsWith('/v1/memory/query') || pathname.startsWith('/v1/memory/graph')) return 'memory:read';
   if (pathname.startsWith('/v1/memory/')) return 'memory:write';
@@ -118,9 +132,10 @@ export function requiredScopeForRequest(method: string, pathname: string, body?:
   if (pathname === '/v1/ui/demo-approval-task') return 'scenarios:run';
   if (pathname.startsWith('/v1/plugins/')) return m === 'GET' ? 'plugins:read' : 'plugins:manage';
   if (pathname.startsWith('/v1/cores/inspect/')) {
-    if (m === 'GET') return 'cores:read';
-    const action = body && typeof body.action === 'string' ? body.action.trim() : '';
-    return !action || INSPECT_READ_ONLY_ACTIONS.has(action) ? 'cores:read' : 'admin';
+    const queryParams: Record<string, any> = {};
+    if (query) for (const [k, v] of query.entries()) queryParams[k] = v;
+    const merged = { ...queryParams, ...(body && typeof body === 'object' ? body : {}) };
+    return isReadOnlyInspectParams(merged) ? 'cores:read' : 'admin';
   }
   if (pathname === '/v1/cores/status' || pathname === '/v1/cores/topology') return 'cores:read';
   if (pathname.startsWith('/v1/cores/config')) return 'admin';
@@ -456,6 +471,12 @@ export async function handleEcosystemHttpRequest(
       for (const [k, v] of url.searchParams.entries()) qParams[k] = v;
       const bodyParams = method === 'POST' ? await readBody(req) : {};
       const params = { ...qParams, ...bodyParams };
+      if (!isReadOnlyInspectParams(params) && method !== 'POST') {
+        throw new PigException('PIG_FORBIDDEN', '该 inspect action 非只读，必须使用 POST 请求执行', {
+          retryable: false,
+          details: { reason: 'inspect_action_requires_post', requiredMethod: 'POST', action: typeof params.action === 'string' ? params.action : undefined },
+        });
+      }
       const rawData = await ci.inspectCore(coreId, params);
       const data = normalizeInspectForUi(coreId, rawData);
       sendJson(res, 200, { ok: true, coreId, ...data, data });
