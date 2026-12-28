@@ -973,8 +973,7 @@ async function scenario8OfflinePreflightEnergy(rt: any): Promise<ScenarioBody> {
 
   try {
     // 1. AC 充足电状态跑 9 项预检（不含不可满足约束）
-    r.energy.setMode('Balanced');
-    r.energy.setSnapshot({
+    const acSnapshot = {
       nodeId: r.nodeId,
       powerSource: 'ac',
       chargingState: 'full',
@@ -985,7 +984,9 @@ async function scenario8OfflinePreflightEnergy(rt: any): Promise<ScenarioBody> {
       capacityLevel: 'full',
       adapterOrInputQuality: 'adequate',
       thermal: { status: 'nominal', tempC: 35 },
-    });
+    };
+    r.energy.setMode('Balanced');
+    r.energy.setSnapshot(acSnapshot);
     const normalSpec = {
       goal: '离线学习包与本地笔记整理',
       expectedDurationSec: 120,
@@ -1043,9 +1044,9 @@ async function scenario8OfflinePreflightEnergy(rt: any): Promise<ScenarioBody> {
     assert(wfRes.status === 'paused_checkpoint' && wfRes.deferredReason === 'energy_constraint', `能源拦截应持久化为 paused_checkpoint/energy_constraint，实际 ${wfRes.status}/${wfRes.deferredReason}`);
     assert(sideEffectRuns === 0, '能源拦截期间被保护步骤绝不执行');
 
-    // 5. 恢复 AC 后能源门放行
+    // 5. 恢复 AC 后能源门放行（恢复模拟 AC 快照而非宿主电池快照，现场 prevSnapshot 由 finally 恢复）
     r.energy.setMode('Balanced');
-    r.energy.setSnapshot(prevSnapshot);
+    r.energy.setSnapshot(acSnapshot);
     const afterConstraint = r.energy.getEnergyConstraint({ taskEnergyWh: 1 });
     const resumeWf = await r.workflow.resumeTask(taskId);
     assert(resumeWf.status === 'succeeded' && Number(sideEffectRuns) === 1, `恢复能源后 resumeTask 应完成且恰好执行一次，实际 ${resumeWf.status}`);
