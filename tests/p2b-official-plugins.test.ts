@@ -708,14 +708,15 @@ describe('P2B ICS 日历插件', () => {
     expect(res.ok).toBe(true);
     expect(res.sourceEventCount).toBe(3);
 
+    const icsLibForDow = await import(pathToFileURL(path.join(officialRoot, 'ics-calendar', 'lib', 'ics.mjs')).href);
     const peInstances = res.events.filter((e: any) => e.uid === 'pe-class-001');
     expect(peInstances.length).toBeGreaterThanOrEqual(10);
     expect(peInstances.length).toBeLessThanOrEqual(100);
     expect(peInstances[0].summary).toBe('体育课（羽毛球）'); // 折行已展开
     expect(peInstances[0].location).toBe('东区体育馆');
     for (const inst of peInstances) {
-      const d = new Date(inst.startMs);
-      expect([1, 3]).toContain(d.getDay()); // 周一或周三
+      // 按事件自己的时区（Asia/Shanghai）取星期；用本机时区的 getDay() 在美洲时区会落到前一天。
+      expect([1, 3]).toContain(icsLibForDow.getZonedParts(inst.startMs, 'Asia/Shanghai').dow); // 周一或周三
       expect(inst.endMs - inst.startMs).toBe(90 * 60 * 1000); // 1.5h
     }
 
@@ -782,6 +783,36 @@ describe('P2B ICS 日历插件', () => {
 
     // Routine 未接入时清晰报未接错误
     await expect(syncMod.run({ text: icsText }, makeCtx({}))).rejects.toMatchObject({ code: 'PIG_SERVICE_UNAVAILABLE' });
+  });
+
+  it('月末类 RRULE（BYMONTHDAY=31 / -1、BYDAY=-1SA）的展开结果不随宿主机时区变化', async () => {
+    const icsLib = await import(pathToFileURL(path.join(officialRoot, 'ics-calendar', 'lib', 'ics.mjs')).href);
+    const mk = (rrule: string) => [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:month-end', 'SUMMARY:月末例会',
+      'DTSTART;TZID=Asia/Shanghai:20260131T100000', 'DTEND;TZID=Asia/Shanghai:20260131T110000',
+      `RRULE:${rrule}`, 'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+    const fromMs = Date.UTC(2026, 0, 1);
+    const expand = (rrule: string) => icsLib
+      .parseIcsToEventList(mk(rrule), { nowMs: fromMs, fromMs, daysAhead: 400 })
+      .events.map((e: any) => { const p = icsLib.getZonedParts(e.startMs, 'Asia/Shanghai'); return `${p.mo}/${p.day}`; });
+    const expected: Record<string, string[]> = {
+      'FREQ=MONTHLY;BYMONTHDAY=31;COUNT=4': ['1/31', '3/31', '5/31', '7/31'],
+      'FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=4': ['1/31', '2/28', '3/31', '4/30'],
+      'FREQ=MONTHLY;BYDAY=-1SA;COUNT=4': ['1/31', '2/28', '3/28', '4/25'],
+    };
+    const savedTz = process.env.TZ;
+    try {
+      // 西半球时区下，把 UTC 零点的“当月最后一天”按本地时间读会少一天。
+      for (const tz of ['UTC', 'America/Los_Angeles', 'Asia/Shanghai', 'Pacific/Auckland']) {
+        process.env.TZ = tz;
+        for (const [rrule, days] of Object.entries(expected)) {
+          expect(expand(rrule), `${tz} ${rrule}`).toEqual(days);
+        }
+      }
+    } finally {
+      if (savedTz === undefined) delete process.env.TZ; else process.env.TZ = savedTz;
+    }
   });
 });
 

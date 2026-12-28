@@ -320,7 +320,8 @@ function shiftCalendarDays(y, mo1, day, offsetDays) {
 }
 
 function daysInMonth(y, mo1) {
-  return new Date(Date.UTC(y, mo1, 0)).getDate();
+  // getUTCDate, not getDate: the instant is built in UTC, so reading it in local time is one day short west of UTC.
+  return new Date(Date.UTC(y, mo1, 0)).getUTCDate();
 }
 
 function nthWeekdayOfMonth(y, mo1, dow, ordinal) {
