@@ -290,6 +290,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
    - 非回环 `/v1/*` 请求必须携带 `Authorization: Bearer <设备token>` 或**互信节点的 Ed25519 请求签名**（绑定 `method + path + bodyHash + timestamp + nonce`）。
    - 非回环访问 `/mcp` 和 `/a2a` **默认拒绝（401/403）**；只有请求带互信节点签名，或你在配置中显式设置 `allowRemoteExternalAdapters: true` 并提供管理级 token 才放行。
    - 跨站 `Origin` 写请求与无 `application/json` 的 CSRF 简单请求会被拦截。
+   - 外部智能体写权限（`agent.external.invoke` 的 `allowWrite: true`）在 `CapabilityGateway` 按 `local_write` 风险统一过 Policy 与 Once Permit 校验（参数哈希绑定完整 `input`），handler 内部不再重复直调 `policy.authorize`；ACP 与 DSH Go Host 的子工具权限请求只自动放行已核销 Permit 的 `scopeConstraints.allowedToolKinds` 声明且在 `cwd` 目录范围内的 `allow_once` 选项（未声明时默认仅含 `read`/`edit`/`search`/`think`，命令执行需 Permit 显式声明 `execute`，不自动选择 `allow_always`）。`pig agents run` 支持 `--permit-ticket` 传入已签发票据。
 3. **手机配对流程（SAS 双端核对）**：
    - 在本机（回环）调用 `POST http://127.0.0.1:17890/v1/mobile/pair/start` 获取 `pairingId` 与 **6 位 SAS 验证码**（5 分钟有效）。
    - 手机浏览器打开 `http://<电脑局域网IP>:17890/mobile/`，在配对界面输入该 SAS 码确认（对应 `POST /v1/mobile/pair/confirm`，请求体须带 `sasCode`）。

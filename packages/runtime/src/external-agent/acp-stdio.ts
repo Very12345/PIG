@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { PigException } from '@pig/contract';
@@ -33,6 +34,89 @@ export function buildSafeChildEnv(extra?: Record<string, string>): NodeJS.Proces
   return out;
 }
 
+export interface ExternalPermissionGrant {
+  cwdRoot: string;
+  allowedToolKinds: string[];
+  permitId?: string;
+}
+
+/** 外部写默认只放行本地文件读改与检索类工具，不自动放行 shell 执行、删除或联网抓取。 */
+export const DEFAULT_EXTERNAL_WRITE_TOOL_KINDS: readonly string[] = ['read', 'edit', 'search', 'think'];
+
+function normalizeExternalToolKindName(raw: unknown): string {
+  const k = String(raw ?? '').toLowerCase().trim();
+  if (k === 'write' || k === 'fs_write' || k === 'apply_patch' || k === 'notebookedit') return 'edit';
+  if (k === 'bash' || k === 'shell' || k === 'terminal' || k === 'command') return 'execute';
+  if (k === 'read_file' || k === 'fs_read') return 'read';
+  if (k === 'grep' || k === 'glob' || k === 'find' || k === 'list') return 'search';
+  if (k === 'webfetch' || k === 'web_fetch' || k === 'websearch') return 'fetch';
+  return k;
+}
+
+function normalizeExternalToolKind(toolCall: any): string {
+  return normalizeExternalToolKindName(toolCall?.kind || toolCall?.toolKind || toolCall?.name || toolCall?.toolName);
+}
+
+function extractExternalToolPaths(toolCall: any): string[] {
+  const out = new Set<string>();
+  if (Array.isArray(toolCall?.locations)) {
+    for (const loc of toolCall.locations) {
+      if (loc && typeof loc.path === 'string' && loc.path.trim()) out.add(loc.path);
+    }
+  }
+  const raw = toolCall?.rawInput;
+  if (raw && typeof raw === 'object') {
+    for (const key of ['path', 'file_path', 'filePath', 'target_file']) {
+      const v = (raw as Record<string, unknown>)[key];
+      if (typeof v === 'string' && v.trim()) out.add(v);
+    }
+  }
+  return [...out];
+}
+
+export function isPathInsideRoot(candidatePath: string, cwdRoot: string): boolean {
+  const root = path.resolve(cwdRoot);
+  const target = path.isAbsolute(candidatePath) ? path.resolve(candidatePath) : path.resolve(root, candidatePath);
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** 判断外部子工具调用是否落在权限白名单与 cwdRoot 目录边界内；路径无法核实的文件改删操作一律拒绝。 */
+export function isExternalToolAllowed(toolCall: any, grant: ExternalPermissionGrant): boolean {
+  const kind = normalizeExternalToolKind(toolCall);
+  if (!kind) return false;
+  const allowed = new Set((grant.allowedToolKinds || []).map((k) => normalizeExternalToolKindName(k)));
+  if (!allowed.has(kind)) return false;
+  const paths = extractExternalToolPaths(toolCall);
+  if ((kind === 'edit' || kind === 'delete' || kind === 'move') && paths.length === 0) return false;
+  const root = grant.cwdRoot || '.';
+  return paths.every((p) => isPathInsideRoot(p, root));
+}
+
+function optionTag(o: { optionId?: string; id?: string; kind?: string }): string {
+  return String(o.kind || o.optionId || o.id || '');
+}
+
+/** 纯函数：为 ACP session/request_permission 选择选项；只自动放行 allow_once，永不自动选 allow_always。 */
+export function chooseAcpPermissionOption<T extends { optionId?: string; id?: string; kind?: string }>(
+  options: T[],
+  toolCall: any,
+  grantContext: { allowWrite: boolean; cwdRoot: string; allowedToolKinds?: string[] },
+): T | undefined {
+  const list = Array.isArray(options) ? options : [];
+  const rejectOption = () => list.find((o) => optionTag(o).includes('reject'));
+  if (!grantContext.allowWrite) return rejectOption();
+  const grant: ExternalPermissionGrant = {
+    cwdRoot: grantContext.cwdRoot || '.',
+    allowedToolKinds: Array.isArray(grantContext.allowedToolKinds) ? grantContext.allowedToolKinds : [...DEFAULT_EXTERNAL_WRITE_TOOL_KINDS],
+  };
+  if (isExternalToolAllowed(toolCall, grant)) {
+    const once = list.find((o) => optionTag(o).includes('allow_once'));
+    if (once) return once;
+  }
+  return rejectOption();
+}
+
 export interface AcpTurnOptions {
   file: string;
   args: string[];
@@ -40,6 +124,7 @@ export interface AcpTurnOptions {
   prompt: string;
   sessionId?: string;
   allowWrite?: boolean;
+  permissionGrant?: ExternalPermissionGrant;
   timeoutMs?: number;
   signal?: AbortSignal;
   env?: Record<string, string>;
@@ -159,12 +244,11 @@ export function runAcpTurn(opts: AcpTurnOptions): Promise<AcpTurnResult> {
         if (msg.method === 'session/request_permission') {
           const p = msg.params || {};
           const options: Array<{ optionId?: string; id?: string; kind?: string }> = Array.isArray(p.options) ? p.options : [];
-          let chosen: { optionId?: string; id?: string } | undefined;
-          if (opts.allowWrite) {
-            chosen = options.find(o => (o.kind || o.optionId || o.id || '').includes('allow_once'))
-              || options.find(o => (o.kind || o.optionId || o.id || '').includes('allow'));
-          }
-          if (!chosen) chosen = options.find(o => (o.kind || o.optionId || o.id || '').includes('reject'));
+          const chosen = chooseAcpPermissionOption(options, p.toolCall, {
+            allowWrite: Boolean(opts.allowWrite),
+            cwdRoot: opts.permissionGrant?.cwdRoot || opts.cwd,
+            ...(opts.permissionGrant && Array.isArray(opts.permissionGrant.allowedToolKinds) ? { allowedToolKinds: opts.permissionGrant.allowedToolKinds } : {}),
+          });
           opts.onEvent?.({ type: 'permission', title: p.toolCall?.title || p.toolCall?.name || 'permission' });
           try {
             sendRaw({

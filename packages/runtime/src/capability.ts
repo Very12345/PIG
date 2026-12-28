@@ -15,6 +15,8 @@ export interface CapabilityRecord {
   endpointUrl?: string;
   timeoutMs?: number;
   riskClass?: string;
+  /** 由输入参数计算有效风险下限（如 allowWrite=true 时升为 local_write），与静态风险取最大值。 */
+  resolveRisk?: (input: unknown) => string | undefined;
   requiredPermissions?: string[];
   resourceRef?: string;
   cedarContext?: Record<string, unknown>;
@@ -145,11 +147,12 @@ export function inferKnownActionRisk(capabilityId: string): string {
   return 'read_only';
 }
 
-export function mergeEffectiveRiskClass(descriptor: CapabilityRecord, opts: InvokeOptions): string {
+export function mergeEffectiveRiskClass(descriptor: CapabilityRecord, opts: InvokeOptions, input?: unknown): string {
   const candidates: string[] = [
     normalizeRiskClass(descriptor.riskClass),
     inferKnownActionRisk(descriptor.capabilityId),
   ];
+  if (typeof descriptor.resolveRisk === 'function') candidates.push(normalizeRiskClass(descriptor.resolveRisk(input)));
   if (opts.riskClass !== undefined && opts.riskClass !== null) candidates.push(normalizeRiskClass(opts.riskClass));
   if (opts.sideEffectClass !== undefined && opts.sideEffectClass !== null) candidates.push(normalizeRiskClass(opts.sideEffectClass));
   let best = 'read_only';
@@ -399,18 +402,18 @@ export class CapabilityGateway {
     }
   }
 
-  private effectiveRisk(descriptor: CapabilityRecord, opts: InvokeOptions): string {
-    return mergeEffectiveRiskClass(descriptor, opts);
+  private effectiveRisk(descriptor: CapabilityRecord, opts: InvokeOptions, input?: unknown): string {
+    return mergeEffectiveRiskClass(descriptor, opts, input);
   }
 
-  private shouldEvaluatePolicy(descriptor: CapabilityRecord, opts: InvokeOptions): boolean {
+  private shouldEvaluatePolicy(descriptor: CapabilityRecord, opts: InvokeOptions, input?: unknown): boolean {
     if (this.strictMode || opts.strictPolicy) return true;
     if (opts.permitTicket !== undefined && opts.permitTicket !== null) return true;
     if (Array.isArray(descriptor.requiredPermissions) && descriptor.requiredPermissions.length > 0) return true;
     if (this.policy && typeof this.policy.isPanicActive === 'function') {
       try { if (this.policy.isPanicActive()) return true; } catch { /* fall through */ }
     }
-    if (this.effectiveRisk(descriptor, opts) !== 'read_only') return true;
+    if (this.effectiveRisk(descriptor, opts, input) !== 'read_only') return true;
     // 只读路径在具备 policy.authorize 时也交由 Policy 判定（拦截显式 forbid / panic），正常低风险只读由默认策略自动放行。
     if (this.policy && typeof this.policy.authorize === 'function') return true;
     return false;
@@ -437,9 +440,10 @@ export class CapabilityGateway {
     input: unknown,
     opts: InvokeOptions,
     flags?: { consumePermit?: boolean },
-  ): Promise<void> {
-    if (!this.policy) return;
-    const shouldEval = this.shouldEvaluatePolicy(descriptor, opts);
+  ): Promise<{ riskClass: string; auth?: Record<string, any>; permit?: Record<string, any> }> {
+    const riskClass = this.effectiveRisk(descriptor, opts, input);
+    if (!this.policy) return { riskClass };
+    const shouldEval = this.shouldEvaluatePolicy(descriptor, opts, input);
     const isPanic = typeof this.policy.isPanicActive === 'function' ? Boolean(this.policy.isPanicActive()) : false;
     const inPanicWhitelist = PANIC_ALLOWED_ACTIONS.has(descriptor.capabilityId);
 
@@ -450,7 +454,7 @@ export class CapabilityGateway {
           details: { decision: 'forbid', reason: 'panic_mode_active', capabilityId: descriptor.capabilityId },
         });
       }
-      return;
+      return { riskClass };
     }
 
     const caller = opts.caller;
@@ -458,7 +462,6 @@ export class CapabilityGateway {
       type: caller?.principalType || caller?.type || (typeof caller === 'string' ? 'user' : 'core'),
       id: caller?.principalId || caller?.id || (typeof caller === 'string' ? caller : undefined) || 'runtime',
     };
-    const riskClass = this.effectiveRisk(descriptor, opts);
     const taskId = opts.taskId ?? (typeof opts.context?.taskId === 'string' ? opts.context.taskId : undefined);
     const attemptId = opts.attemptId ?? (opts.context?.attemptId !== undefined ? String(opts.context.attemptId) : undefined);
     const sessionId = opts.sessionId ?? (typeof opts.context?.sessionId === 'string' ? opts.context.sessionId : undefined);
@@ -495,7 +498,7 @@ export class CapabilityGateway {
     if (opts.paramsContainUntrusted !== undefined) authReq.paramsContainUntrusted = opts.paramsContainUntrusted;
 
     const auth = await this.policy.authorize(authReq);
-    let decision = String(auth?.decision ?? (auth?.allowed === true ? 'policy_allow' : 'forbid'));
+    const decision = String(auth?.decision ?? (auth?.allowed === true ? 'policy_allow' : 'forbid'));
 
     // 网关侧急停纵深防御：即便 policy mock 误放行，急停下非白名单动作仍强制拒绝。
     if (isPanic && !inPanicWhitelist && decision !== 'forbid') {
@@ -519,8 +522,8 @@ export class CapabilityGateway {
 
     if (decision === 'require_approval') {
       if (opts.permitTicket !== undefined && opts.permitTicket !== null && flags?.consumePermit !== false) {
-        this.consumeTicket(opts.permitTicket, descriptor.capabilityId, input, opts, descriptor.resourceRef);
-        return;
+        const permit = this.consumeTicket(opts.permitTicket, descriptor.capabilityId, input, opts, descriptor.resourceRef);
+        return { riskClass, auth, ...(permit ? { permit } : {}) };
       }
       throw new PigException('PIG_FORBIDDEN', '该操作需要用户审批授权', {
         retryable: false,
@@ -543,9 +546,10 @@ export class CapabilityGateway {
     }
 
     // Allowed decision with an explicit permit ticket: consume Once ticket atomically at final executor only.
-    if (opts.permitTicket !== undefined && opts.permitTicket !== null && flags?.consumePermit !== false) {
-      this.consumeTicket(opts.permitTicket, descriptor.capabilityId, input, opts, descriptor.resourceRef);
-    }
+    const permit = (opts.permitTicket !== undefined && opts.permitTicket !== null && flags?.consumePermit !== false)
+      ? this.consumeTicket(opts.permitTicket, descriptor.capabilityId, input, opts, descriptor.resourceRef)
+      : undefined;
+    return { riskClass, auth, ...(permit ? { permit } : {}) };
   }
 
   private consumeTicket(
@@ -554,7 +558,7 @@ export class CapabilityGateway {
     input: unknown,
     opts: InvokeOptions = {},
     resourceRef?: string,
-  ): void {
+  ): Record<string, any> | undefined {
     if (typeof this.policy?.consumePermit !== 'function') {
       throw new PigException('PIG_FORBIDDEN', 'PolicyEngine 不支持核销 Permit', { retryable: false });
     }
@@ -568,7 +572,7 @@ export class CapabilityGateway {
     const taskId = opts.taskId ?? (typeof opts.context?.taskId === 'string' ? opts.context.taskId : undefined);
     const attemptId = opts.attemptId ?? (opts.context?.attemptId !== undefined ? String(opts.context.attemptId) : undefined);
     try {
-      this.policy.consumePermit(ticket, {
+      const consumed = this.policy.consumePermit(ticket, {
         action: capabilityId,
         params: input,
         ...(principalId !== undefined ? { principalId: String(principalId) } : {}),
@@ -578,6 +582,7 @@ export class CapabilityGateway {
         ...(attemptId !== undefined ? { attemptId } : {}),
         ...(resourceRef !== undefined ? { resourceRef } : {}),
       });
+      return (consumed as { permit?: Record<string, any> } | undefined)?.permit;
     } catch (err) {
       const pig = toPigException(err);
       if (pig.code === 'PIG_FORBIDDEN') throw pig;
@@ -681,7 +686,7 @@ export class CapabilityGateway {
     }
 
     // Local execution path: policy & permit gate (uniform regardless of handler vs unitHost).
-    await this.enforcePolicy(record, input, opts);
+    const policyGate = await this.enforcePolicy(record, input, opts);
 
     // 子进程 Unit / 显式声明需要能源检查的能力执行前查询 Energy 硬约束（不通过抛 PIG_ENERGY_CONSTRAINT，由 Workflow 接住转 paused_checkpoint）
     const energyComputeClass = inferComputeClass(capabilityId, Boolean(record.unitHost), (input as any)?.computeClass, opts.computeClass);
@@ -708,7 +713,7 @@ export class CapabilityGateway {
     const startedAt = Date.now();
     this.activityEnter(capabilityId, opts.targetNodeId);
     try {
-      const out = await this.executeLocal(record, input, opts);
+      const out = await this.executeLocal(record, input, opts, policyGate);
       if (record.outputSchema) {
         const parsed = runSchemaValidation(record.outputSchema, out);
         if (parsed.success) {
@@ -763,7 +768,12 @@ export class CapabilityGateway {
     return typeof record.handler === 'function' || Boolean(record.unitHost);
   }
 
-  private async executeLocal(record: CapabilityRecord, input: unknown, opts: InvokeOptions): Promise<unknown> {
+  private async executeLocal(
+    record: CapabilityRecord,
+    input: unknown,
+    opts: InvokeOptions,
+    policyGate?: { riskClass?: string; permit?: Record<string, any> },
+  ): Promise<unknown> {
     const timeoutMs = Math.max(1, Number(opts.timeoutMs ?? record.timeoutMs ?? 60_000));
     const controller = new AbortController();
     let timedOut = false;
@@ -772,7 +782,7 @@ export class CapabilityGateway {
       opts.idempotencyKey ??
       (typeof (input as Record<string, unknown> | null)?.idempotencyKey === 'string' ? String((input as Record<string, unknown>).idempotencyKey) : undefined);
     const fencingToken = opts.fencingToken ?? (input as Record<string, unknown> | null)?.fencingToken;
-    const idempotent = this.effectiveRisk(record, opts) === 'read_only';
+    const idempotent = this.effectiveRisk(record, opts, input) === 'read_only';
 
     const abortFromCaller = (): void => {
       try { controller.abort(opts.signal?.reason); } catch { controller.abort(); }
@@ -820,6 +830,7 @@ export class CapabilityGateway {
           fencingToken,
           taskId: opts.taskId,
           attemptId: opts.attemptId,
+          ...(policyGate?.permit ? { permit: policyGate.permit } : {}),
         });
       }
       throw new PigException('PIG_CAPABILITY_UNAVAILABLE', `No executor for ${record.capabilityId}`);

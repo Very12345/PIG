@@ -90,9 +90,9 @@ export async function runExternalPetTurn(
       timeoutMs,
     }, {
       caller,
-      riskClass: 'read_only',
       timeoutMs: timeoutMs + 20_000,
       ...(targetNodeId ? { targetNodeId } : {}),
+      ...(body.permitTicket ? { permitTicket: body.permitTicket } : {}),
     });
     const r: any = await invokePromise;
     if (r?.sessionId && threadId) sMap.set(sessionKey, String(r.sessionId));
@@ -118,9 +118,14 @@ export async function runExternalPetTurn(
     const pe: PigException = e instanceof PigException ? e : toPigException(e);
     const details: any = pe.details || {};
     if (details.decision === 'require_approval') {
-      const answer = `这个请求需要外部智能体执行写操作，但当前策略要求先审批。请到「审批」页确认授权后，再对我说一次（也可先在设置里调整授权范围）。\n\n申请内容：${details.permissionRequest?.summary || '外部智能体写权限'}`;
+      const answer = `这个外部智能体写操作请求被当前策略要求先取得 Permit 授权（本次未执行）。请确认参数范围并签发对应 permitTicket 后重试，或在设置中调整授权策略。\n\n申请内容：${details.permissionRequest?.summary || '外部智能体写权限'}`;
       recordMessages(answer);
-      return { ok: true, mode: 'external_agent', status: 'require_approval', executed: false, agentId: decision.agentId, ...(threadId ? { threadId } : {}), answer, offline: false };
+      return {
+        ok: true, mode: 'external_agent', status: 'require_approval', executed: false, agentId: decision.agentId,
+        ...(threadId ? { threadId } : {}), answer,
+        ...(details.permissionRequest ? { permissionRequest: details.permissionRequest } : {}),
+        offline: false,
+      };
     }
     const answer = `外部智能体调用未完成（未确认执行）：${pe.message}`;
     recordMessages(answer);

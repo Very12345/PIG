@@ -35,6 +35,7 @@ import { resolveUnitEntryUrl, SubprocessUnitHost } from './unit-host.js';
 import { ModelStore } from './model-store.js';
 import { PackageManager } from './package-manager.js';
 import { ExternalAgentBridge } from './external-agent/bridge.js';
+import { DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './external-agent/acp-stdio.js';
 import { deriveNodeTlsCertificate, verifyNodeCertMatchesIdentity } from './node-tls-identity.js';
 import type { NodeTlsCertificate } from './node-tls-identity.js';
 import { ConnectivityMonitor, OfflinePreflight } from './offline.js';
@@ -1344,6 +1345,7 @@ export class NodeRuntime {
     });
     this.registerCapability({
       capabilityId: 'agent.external.invoke', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 920_000,
+      resolveRisk: (input: unknown) => ((input as any)?.allowWrite === true ? 'local_write' : 'read_only'),
       inputSchema: {
         type: 'object', required: ['prompt'],
         properties: {
@@ -1353,29 +1355,28 @@ export class NodeRuntime {
       },
       handler: async (input: any, ctx: any) => {
         const allowWrite = input?.allowWrite === true;
-        if (allowWrite && this.policy && typeof (this.policy as any).authorize === 'function') {
-          const caller = ctx?.caller || {};
-          const auth = await (this.policy as any).authorize({
-            principal: { type: caller.principalType || caller.type || 'user', id: caller.principalId || caller.id || 'runtime' },
-            action: 'agent.external.invoke.write', resource: 'agent.external.invoke',
-            params: { agentId: input.agentId, cwd: input.cwd, allowWrite: true },
-            riskClass: 'local_write', allowLocalBaseline: true,
-          });
-          const decision = String(auth?.decision || (auth?.allowed === true ? 'policy_allow' : 'forbid'));
-          if (decision === 'require_approval') {
-            throw new PigException('PIG_FORBIDDEN', '外部智能体写操作需要用户审批授权', {
-              retryable: false,
-              details: { decision: 'require_approval', capabilityId: 'agent.external.invoke', permissionRequest: { capabilityId: 'agent.external.invoke', action: 'agent.external.invoke', summary: `外部智能体 ${input.agentId || 'auto'} 申请写权限（${input.cwd || '默认目录'}）`, options: ['approve_once', 'deny'] } },
-            });
-          }
-          if (decision === 'forbid' || auth?.allowed === false) {
-            throw new PigException('PIG_FORBIDDEN', auth?.reason || 'Policy 拒绝外部智能体写操作', { retryable: false, details: { decision: 'forbid', reason: auth?.reason } });
-          }
+        // Gateway 已完成单次 Policy 授权与 Once Permit 核销（参数哈希绑定完整 input）；不再内层重复直调 policy.authorize。
+        // 外部自报的 permissionGrant 一律剥离；子工具白名单只取自已核销 Permit 的 scopeConstraints 或默认文件写白名单。
+        const { permissionGrant: _untrustedGrant, ...restInput } = input || {};
+        let permissionGrant: { cwdRoot: string; allowedToolKinds: string[]; permitId?: string } | undefined;
+        if (allowWrite) {
+          const scope = ctx?.permit?.scopeConstraints && typeof ctx.permit.scopeConstraints === 'object'
+            ? ctx.permit.scopeConstraints as Record<string, any>
+            : undefined;
+          const allowedToolKinds = Array.isArray(scope?.allowedToolKinds)
+            ? scope.allowedToolKinds.map(String)
+            : [...DEFAULT_EXTERNAL_WRITE_TOOL_KINDS];
+          permissionGrant = {
+            cwdRoot: path.resolve(String(input?.cwd || this.config.workspaceDir || process.cwd())),
+            allowedToolKinds,
+            ...(ctx?.permit?.permitId ? { permitId: String(ctx.permit.permitId) } : {}),
+          };
         }
         return this.externalAgents.invoke({
-          ...(input || {}),
+          ...restInput,
           allowWrite,
           signal: ctx?.signal,
+          ...(permissionGrant ? { permissionGrant } : {}),
         });
       },
     });
