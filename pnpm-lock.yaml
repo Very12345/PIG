@@ -462,6 +462,9 @@ importers:
       '@pig/storage':
         specifier: workspace:*
         version: link:../storage
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/memory-core:
     dependencies:
@@ -591,6 +594,15 @@ importers:
       '@pig/storage':
         specifier: workspace:*
         version: link:../storage
+      '@pig/unit-asr-paraformer':
+        specifier: workspace:*
+        version: link:../../units/asr-paraformer
+      '@pig/unit-embedding-bge':
+        specifier: workspace:*
+        version: link:../../units/embedding-bge
+      '@pig/unit-power-pc':
+        specifier: workspace:*
+        version: link:../../units/power-pc
       '@pig/vault':
         specifier: workspace:*
         version: link:../vault

@@ -113,13 +113,14 @@ pnpm install --frozen-lockfile
 # 2. 构建全部包（等价于 pnpm -r --sort build）
 pnpm build
 
-# 3. 类型检查
+# 3. 检查跨包导入边界、直接依赖声明和类型
+pnpm lint:imports
 pnpm typecheck
 
 # 4. 单元与集成测试
 pnpm test
 
-# 或者一键跑官方全量验收（build + typecheck + Vitest + CLI 冒烟）
+# 或者一键跑官方全量验收（同步 UI + lint:imports + build + typecheck + Vitest + CLI 冒烟）
 node scripts/verify-all.mjs
 ```
 
@@ -247,6 +248,10 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 | 语音识别 ASR | Paraformer 中文/中英模型：`model.int8.onnx` + `tokens.txt` | `sherpa-onnx-node` 在**独立子进程**懒加载并单例复用，供 `official.speech-suite` 插件调用 |
 | 文本向量 Embedding | `Xenova/bge-m3`（1024 维，`pooling:'cls', normalize:true`） | `embedding.backend` 设为 `'transformers'`（生产神经向量）或 `'hash-fallback'`（开发回退，模型 ID 明确标为 `pig-deterministic-hash-1024`，不冒充神经向量） |
 | OCR | **未装模型** | `units/ocr-contract` 只提供接口契约包，选型待议 |
+
+`pnpm build` 编译 ASR 和 Embedding 的子进程入口，`pnpm package:release` 将它们打入绿色包，启用本地推理还需另装模型权重和推理库。
+
+在本机 `pig.config.json` 中用 `embedding.modelDir` 指定模型目录，用 `embedding.modulePath` 指定 Transformers.js 模块文件。两项均接受本机路径或 `file:` URL，相对路径按启动时的工作目录解析，`POST /v1/settings` 不能修改这两项。
 
 其他说明：
 - 国内网络拉取 HuggingFace 模型可设置镜像环境变量：`PIG_HF_ENDPOINT=https://hf-mirror.com`。

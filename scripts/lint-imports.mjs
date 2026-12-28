@@ -6,12 +6,14 @@
  * 3) Relative imports inside a package must carry an explicit extension (.js/.mjs/.cjs/.json/...).
  * 4) Core packages (packages/*-core) must not directly import another *-core package
  *    (must communicate via @pig/contract port interfaces injected by runtime).
+ * 5) Each package must declare its own direct imports and literal import.meta.resolve targets.
  *
  * Usage:
  *   node scripts/lint-imports.mjs
  *   node scripts/lint-imports.mjs --json
  */
 import fs from 'node:fs';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,10 +22,12 @@ const onlyJson = process.argv.includes('--json');
 const groups = ['packages', 'adapters', 'units', 'apps'];
 
 const ALLOWED_REL_EXT = /\.(?:js|mjs|cjs|json|css|html|png|svg|wasm)$/;
+// Match bare package roots (including scoped subpaths), excluding paths, URLs and #imports.
+const PACKAGE_ROOT_RE = /^((?:@[\w.-]+\/)?[a-zA-Z0-9-][\w.-]*)(?:\/|$)/;
 // Bounded patterns (avoid catastrophic backtracking on multi-MB generated UI bundles).
 const FROM_RE = /\b(?:import|export)\s+(?:type\s+)?[^;]{0,600}?\bfrom\s+['"]([^'"]+)['"]/g;
 const SIDE_EFFECT_IMPORT_RE = /(?:^|[\n;])[ \t]*import\s+['"]([^'"]+)['"]/g;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+const DYNAMIC_IMPORT_RE = /\bimport(?:\.meta\.resolve)?\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 function walk(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -116,8 +120,14 @@ for (const g of groups) {
   for (const pkg of fs.readdirSync(gdir)) {
     const pkgDir = path.join(gdir, pkg);
     if (fs.statSync(pkgDir).isDirectory()) {
+      const manifestPath = path.join(pkgDir, 'package.json');
+      const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : null;
+      const selfPkgName = manifest?.name ?? `@pig/${pkg}`;
+      const declared = manifest && new Set(Object.keys({
+        ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies,
+      }));
       for (const file of walk(path.join(pkgDir, 'src'))) {
-        files.push({ file, pkgDir, group: g, pkg });
+        files.push({ file, pkgDir, group: g, pkg, selfPkgName, declared });
       }
     }
   }
@@ -126,10 +136,9 @@ files.sort((a, b) => a.file.localeCompare(b.file));
 
 const violations = [];
 
-for (const { file, pkgDir, group, pkg } of files) {
+for (const { file, pkgDir, group, pkg, selfPkgName, declared } of files) {
   const relFile = path.relative(root, file).split(path.sep).join('/');
   const isCorePkg = group === 'packages' && pkg.endsWith('-core');
-  const selfPkgName = `@pig/${pkg}`;
   const raw = fs.readFileSync(file, 'utf8');
 
   for (const { spec, line } of extractSpecifiers(raw)) {
@@ -141,8 +150,8 @@ for (const { file, pkgDir, group, pkg } of files) {
       }
       if (isCorePkg && segments.length === 2 && segments[1].endsWith('-core') && spec !== selfPkgName) {
         violations.push({ file: relFile, line, rule: 'no-core-to-core-import', spec });
+        continue;
       }
-      continue;
     }
     if (spec.startsWith('.')) {
       const resolved = path.resolve(path.dirname(file), spec);
@@ -152,6 +161,11 @@ for (const { file, pkgDir, group, pkg } of files) {
       } else if (!ALLOWED_REL_EXT.test(spec)) {
         violations.push({ file: relFile, line, rule: 'missing-relative-extension', spec });
       }
+      continue;
+    }
+    const dependency = PACKAGE_ROOT_RE.exec(spec)?.[1];
+    if (declared && dependency && dependency !== selfPkgName && !isBuiltin(spec) && !declared.has(dependency)) {
+      violations.push({ file: relFile, line, rule: 'undeclared-dependency', spec });
     }
   }
 }

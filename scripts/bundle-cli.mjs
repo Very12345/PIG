@@ -5,15 +5,23 @@
 import { build } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-fs.mkdirSync('dist-bundle', { recursive: true });
-await build({
-  entryPoints: ['apps/cli/src/cli.ts'],
+// import.meta.resolve 不会把独立子进程的入口打进 CLI，保留其 ESM 包名和运行时解析方式。
+export const bundledUnits = ['@pig/unit-asr-paraformer', '@pig/unit-embedding-bge'];
+const entryPoints = { cli: 'apps/cli/src/cli.ts' };
+for (const name of bundledUnits) {
+  entryPoints[`node_modules/${name}/index`] = fileURLToPath(import.meta.resolve(name));
+}
+const { outputFiles } = await build({
+  entryPoints,
   bundle: true,
+  write: false,
   platform: 'node',
   target: 'node24',
   format: 'esm',
-  outfile: 'dist-bundle/cli.mjs',
+  outdir: 'dist-bundle',
+  outExtension: { '.js': '.mjs' },
   banner: { js: "import { createRequire as __pigCreateRequire } from 'node:module'; const require = __pigCreateRequire(import.meta.url);" },
   external: [
     '@cedar-policy/cedar-wasm',
@@ -24,6 +32,15 @@ await build({
   ],
   logLevel: 'info',
 });
+for (const file of outputFiles) {
+  fs.mkdirSync(path.dirname(file.path), { recursive: true });
+  const executable = file.contents[0] === 0x23 && file.contents[1] === 0x21; // #!
+  fs.writeFileSync(file.path, file.contents, { mode: executable ? 0o755 : 0o644 });
+}
+for (const name of bundledUnits) {
+  const manifest = { name, private: true, exports: { '.': { import: './index.mjs' } } };
+  fs.writeFileSync(path.join('dist-bundle/node_modules', name, 'package.json'), JSON.stringify(manifest) + '\n');
+}
 console.log('Bundled CLI -> dist-bundle/cli.mjs');
 for (const src of ['packages/runtime/src/unit-host-child.mjs', 'packages/runtime/src/plugin-host-child.mjs']) {
   const name = path.basename(src);

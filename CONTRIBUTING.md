@@ -33,11 +33,15 @@
 pnpm install --frozen-lockfile
 pnpm build
 pnpm typecheck
-pnpm lint:imports          # ADR-0044 跨包导入边界门禁（禁止 @pig/* 深路径与跨包相对 import）
+pnpm lint:imports          # 检查 ADR-0044 跨包导入边界和各包的直接依赖声明
+node scripts/lint-imports.mjs --json # 输出违规文件、行号、规则与包名
+pnpm vitest run tests/workspace-package-entrypoints.test.ts # 构建后验证包入口与隔离运行
 pnpm test                  # 全量 Vitest（约 8 分钟，Windows/Linux 通用用例为主）
 node scripts/verify-all.mjs # 官方全量验收（UI bundle 同步 + lint-imports + build + typecheck + Vitest + CLI 冒烟）
 node scripts/audit-adr.mjs --json # ADR 静态审计（--json 只写 stdout，不改仓库内 JSON 文件）
 ```
+
+`lint:imports` 检查源码中的静态导入、重导出和使用字符串字面量的 `import()`、`import.meta.resolve()`。请在使用该依赖的包里声明 `dependencies`、`optionalDependencies` 或 `peerDependencies`，仅在工作区根目录声明会被报为 `undeclared-dependency`。
 
 外部智能体相关测试注意：
 - `tests/external-agent-bridge.test.ts` 使用**假 ACP 子进程脚本与模拟 DSH Go Host** 测试协议，不要求你的机器装有 Codex/Claude/DSH；

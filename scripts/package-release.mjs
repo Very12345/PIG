@@ -6,7 +6,7 @@
  *   release/pig-0.1.0-green-win-x64.zip （zip 发行包）
  * 报告默认写 docs/impl/release-package-report.json（可用 --report 或 PIG_PACKAGE_REPORT 指定）。
  * 自动验证：把 zip 解压到系统临时目录的全新陌生路径，脱离仓库执行 init / start --once-check --port 0 /
- * memory add/query / 矩阵 scenario 5，并检查 6 个官方插件目录、GET /v1/plugins/catalog ≥6、/mobile/ 当前缓存版本与 /model。
+ * memory add/query / 矩阵 scenario 5 / techcheck 6，并检查 6 个官方插件目录、GET /v1/plugins/catalog ≥6、/mobile/ 当前缓存版本与 /model。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,7 +29,7 @@ const zipPath = path.join(releaseDir, 'pig-0.1.0-green-win-x64.zip');
 
 fs.mkdirSync(releaseDir, { recursive: true });
 // 打包前重新执行 bundle-cli（内嵌当前 packages/runtime/src/mobile-bundle.ts 与 UI，并复制 unit/plugin 子进程脚本）
-execFileSync(process.execPath, [path.join(root, 'scripts/bundle-cli.mjs')], { stdio: 'inherit', cwd: root });
+const { bundledUnits } = await import('./bundle-cli.mjs');
 
 fs.rmSync(greenDir, { recursive: true, force: true });
 fs.mkdirSync(greenDir, { recursive: true });
@@ -37,6 +37,13 @@ fs.copyFileSync(path.join(root, 'dist-bundle/cli.mjs'), path.join(greenDir, 'cli
 fs.copyFileSync(path.join(root, 'dist-bundle/unit-host-child.mjs'), path.join(greenDir, 'unit-host-child.mjs'));
 const pluginChildBundle = path.join(root, 'dist-bundle/plugin-host-child.mjs');
 if (fs.existsSync(pluginChildBundle)) fs.copyFileSync(pluginChildBundle, path.join(greenDir, 'plugin-host-child.mjs'));
+for (const name of bundledUnits) {
+  const dest = path.join(greenDir, 'node_modules', name);
+  fs.mkdirSync(dest, { recursive: true });
+  for (const file of ['package.json', 'index.mjs']) {
+    fs.copyFileSync(path.join(root, 'dist-bundle/node_modules', name, file), path.join(dest, file));
+  }
+}
 
 // 复制全部官方插件目录（manifest、adapters、lib、scripts 等运行时动态 import 文件）
 const officialPluginsSrc = path.join(root, 'plugins/official');
@@ -208,6 +215,24 @@ try {
     preview: `exit=${s5.status} scenarioId=${s5Json?.scenarioId} title=${s5Title} status=${s5Json?.status} bridgeMode=${s5Json?.bridgeMode}${s5Ok ? '' : ' err=' + String(s5.stderr || s5.stdout).slice(0, 200)}`,
   });
   if (!s5Ok) ok = false;
+
+  // T06 使用显式测试后端，只验证解压后的 ASR 子进程入口，不能以 Gateway 兜底或模型推理代替。
+  const t6 = spawnSync(process.execPath, [extractedCli, 'techcheck', '6', '--dir', path.join(verifyTmp, 'tech6-data')], {
+    cwd: runCwd, encoding: 'utf8', timeout: 120_000,
+  });
+  let t6Json;
+  try { t6Json = JSON.parse(t6.stdout); } catch { /* 下方保留子进程错误输出 */ }
+  const evidence = t6Json?.evidence;
+  const t6Ok = t6.status === 0 && t6Json?.status === 'passed' && t6Json.technicalId === 'T06'
+    && evidence?.asrRunMode === 'subprocess_unit_host_asr_unit_mock_backend'
+    && evidence.asrIsMock === true && evidence.subprocessPidSeen > 0;
+  smokeResults.push({
+    cmd: 'techcheck 6 (ASR subprocess entry, mock backend)',
+    code: t6Ok ? 0 : 1,
+    ok: t6Ok,
+    preview: t6Ok ? evidence.asrRunMode : String(t6.error || t6Json?.error || t6.stderr || t6.stdout).slice(0, 240),
+  });
+  if (!t6Ok) ok = false;
 
   // Verify embedded HTTP endpoints from extracted green zip in a clean directory (cwd outside repo & package)
   const net = await import('node:net');
