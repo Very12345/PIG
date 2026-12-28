@@ -350,7 +350,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 6. **Calc / Energy / 离线与工作流**：PowerSnapshot 缺失标 `unknown`、保守区间估算与账本预留、六层优先级与 L2 LLM 排序真实注入、OfflinePreflight 9 项检查与 ADR-0038 Task 票；Workflow 持久状态机、租约续约 fencing、检查点 Pin、外部副作用超时/丢失标 `uncertain` 并暂停等待人工核对（绝不盲重发）；跨机 `compute.code.exec` 真实执行与超时树杀。
 7. **插件生态与场景桥接**：6 个官方插件（speech-suite、feishu、email、ics-calendar、rss-reader、web-clipper）真实协议实现与安全修正；15 个场景在 `/console` 场景 Studio 与 CLI 可统一调度，诚实区分 `autonomous_full` 与替代/夹具模式。
 8. **多端与桌宠**：Web 控制台（Core 拓扑/内部视图/实时配置、插件市场）、移动/平板 PWA（quad3 壳、语音输入与通话、SAS 配对）、Windows 桌面四足/分层小猪与 3D 查看器；Android Debug APK 可真实 Gradle 编译，HarmonyOS 未签名 HAP 可脚本编译。
-9. **最近一次完整全量测试与 CI**：合并外部贡献 PR #1～#4（含 Workflow 并发、流式同步、macOS Keychain/电源、Python 沙箱加固、ICS 月末时区修复及 `allowlist` 子进程防绕过补齐）后的代码在 Windows 上实测：**build 0、typecheck 0、lint-imports 0、CLI 冒烟 0，Vitest 688 通过 / 0 失败 / 0 跳过（100 个测试文件全过）**，报告见 `docs/impl/verification-report.json`；GitHub Actions CI（Ubuntu 核心测试子集）在云端多次运行通过（`success`）。后续改动请以重新运行 `node scripts/verify-all.mjs` 的结果与最新 CI 状态为准。
+9. **最近一次完整全量测试与 CI**：合并外部贡献 PR #1～#9 后的代码（含 Workflow 并发、流式同步、macOS Keychain/电源、Python 沙箱加固、ICS 月末时区修复、`allowlist` 子进程防绕过，以及包入口收口、HTTP scope 鉴权一致性、外部智能体写权限 Permit 收敛、Windows 原子改名重试等）在 Windows 上运行 `verify-all.mjs` 结果为 `ok: true`（build 0、typecheck 0、lint-imports 0、CLI 冒烟 0，Vitest **703 通过 / 0 失败 / 1 跳过**，共 704 项），报告见 `docs/impl/verification-report.json`；GitHub Actions CI（Ubuntu 核心测试子集）在 `main` 最新合并提交上运行通过（`success`）。后续改动请以重新运行 `node scripts/verify-all.mjs` 的结果与最新 CI 状态为准。
 
 ---
 
