@@ -5,7 +5,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { PigException } from '@pig/contract';
 import { MiniWsClient } from './ws-client.js';
-import { buildSafeChildEnv, killProcessTree, runAcpTurn } from './acp-stdio.js';
+import { buildSafeChildEnv, isExternalToolAllowed, killProcessTree, runAcpTurn, DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './acp-stdio.js';
+import type { ExternalPermissionGrant } from './acp-stdio.js';
 
 export interface ExternalAgentInfo {
   id: string;
@@ -35,6 +36,7 @@ export interface ExternalInvokeInput {
   cwd?: string;
   sessionId?: string;
   allowWrite?: boolean;
+  permissionGrant?: ExternalPermissionGrant;
   timeoutMs?: number;
   signal?: AbortSignal;
   onEvent?: (e: { type: string; text?: string; title?: string }) => void;
@@ -93,6 +95,51 @@ export function parseCmdEntry(cmdFile: string): { kind: 'node' | 'exe'; target: 
     }
   } catch { /* unreadable */ }
   return null;
+}
+
+function resolveAllowedToolKinds(grant?: ExternalPermissionGrant): string[] {
+  return Array.isArray(grant?.allowedToolKinds) ? grant.allowedToolKinds.map(String) : [...DEFAULT_EXTERNAL_WRITE_TOOL_KINDS];
+}
+
+/** 构造外部 CLI 参数：只使用经 --help 或官方 CLI 文档核实的参数。 */
+export function buildExternalCliArgs(
+  binName: string,
+  input: { prompt: string; sessionId?: string; allowWrite: boolean; cwd: string; permissionGrant?: ExternalPermissionGrant },
+): string[] {
+  if (binName === 'codex') {
+    const kinds = resolveAllowedToolKinds(input.permissionGrant);
+    const args = [
+      'exec', '--json', '--skip-git-repo-check', '-c', 'approval_policy="never"',
+      '-C', input.cwd, '--sandbox', input.allowWrite ? 'workspace-write' : 'read-only',
+    ];
+    // Codex workspace-write 沙箱将命令写入限制在工作区；未授予 fetch 权限时关闭内建联网搜索
+    if (!kinds.includes('fetch')) args.push('--web-search', 'disabled');
+    if (input.sessionId) args.push('resume', input.sessionId);
+    args.push('-');
+    return args;
+  }
+  if (binName === 'claude') {
+    const args = ['-p', '--output-format', 'json', '--permission-mode', input.allowWrite ? 'acceptEdits' : 'plan'];
+    if (input.allowWrite) {
+      const kinds = new Set(resolveAllowedToolKinds(input.permissionGrant).map((k) => k.toLowerCase()));
+      const tools = new Set<string>();
+      if (kinds.has('read')) tools.add('Read');
+      if (kinds.has('search')) { tools.add('Glob'); tools.add('Grep'); }
+      if (kinds.has('edit')) { tools.add('Edit'); tools.add('Write'); tools.add('NotebookEdit'); }
+      if (kinds.has('fetch')) tools.add('WebFetch');
+      if (kinds.has('execute')) tools.add('Bash');
+      args.push('--tools', [...tools].join(','), '--permission-prompts', 'none');
+    }
+    if (input.sessionId) args.push('--resume', input.sessionId);
+    return args;
+  }
+  if (binName === 'opencode') {
+    const args = ['run', '--format', 'json'];
+    if (input.sessionId) args.push('--session', input.sessionId);
+    args.push(input.prompt);
+    return args;
+  }
+  return ['-p', input.prompt];
 }
 
 export class ExternalAgentBridge {
@@ -451,6 +498,14 @@ export class ExternalAgentBridge {
     }
     const allowWrite = input.allowWrite === true;
     const timeoutMs = Math.min(Math.max(Number(input.timeoutMs || this.config.timeoutMs || 180_000), 5_000), 900_000);
+    const permissionGrant: ExternalPermissionGrant | undefined = allowWrite
+      ? {
+          cwdRoot: cwd,
+          allowedToolKinds: resolveAllowedToolKinds(input.permissionGrant),
+          ...(input.permissionGrant?.permitId ? { permitId: String(input.permissionGrant.permitId) } : {}),
+        }
+      : undefined;
+    const boundInput: ExternalInvokeInput = { ...input, cwd, allowWrite, ...(permissionGrant ? { permissionGrant } : {}) };
 
     const rawAgent = String(input.agentId || '').trim();
     const isAuto = !rawAgent || rawAgent === 'auto';
@@ -463,7 +518,7 @@ export class ExternalAgentBridge {
       for (const c of candidates) {
         const t0 = Date.now();
         try {
-          const r = await this.invokeOne({ ...input, agentId: c.agentId, prompt, cwd, allowWrite, timeoutMs });
+          const r = await this.invokeOne({ ...boundInput, agentId: c.agentId, prompt, cwd, allowWrite, timeoutMs });
           attempts.push({ agent: c.agentId, ok: true });
           return { ...r, allowWrite, durationMs: Date.now() - t0, ...(attempts.length > 1 ? { attempts } : {} as any) } as ExternalInvokeResult & { attempts?: typeof attempts };
         } catch (e) {
@@ -478,7 +533,7 @@ export class ExternalAgentBridge {
       throw new PigException('PIG_CAPABILITY_UNAVAILABLE', `所有可用外部智能体均未能完成：${attempts.map(a => `${a.agent}(${a.error || '失败'})`).join('；')}`, { details: { attempts } });
     }
 
-    return this.invokeOne({ ...input, prompt, cwd, allowWrite, timeoutMs });
+    return this.invokeOne({ ...boundInput, prompt, cwd, allowWrite, timeoutMs });
   }
 
   private async invokeOne(input: ExternalInvokeInput & { cwd: string; allowWrite: boolean; timeoutMs: number }): Promise<ExternalInvokeResult> {
@@ -500,6 +555,7 @@ export class ExternalAgentBridge {
       prompt,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       allowWrite,
+      ...(input.permissionGrant ? { permissionGrant: input.permissionGrant } : {}),
       timeoutMs,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onEvent ? { onEvent: input.onEvent } : {}),
@@ -520,21 +576,7 @@ export class ExternalAgentBridge {
   private async invokeViaCli(binName: string, input: ExternalInvokeInput & { cwd: string; allowWrite: boolean; timeoutMs: number }): Promise<{ ok: true; agentId: string; channel: 'cli'; sessionId?: string; answer: string; stopReason?: string }> {
     const bin = this.resolveBinary(binName);
     if (!bin) throw new PigException('PIG_CAPABILITY_UNAVAILABLE', `CLI 未找到: ${binName}`);
-    let args: string[];
-    if (binName === 'codex') {
-      args = ['exec', '--json', '--skip-git-repo-check', '-c', 'approval_policy="never"', '-C', input.cwd, '--sandbox', input.allowWrite ? 'workspace-write' : 'read-only'];
-      if (input.sessionId) args.push('resume', input.sessionId);
-      args.push('-');
-    } else if (binName === 'claude') {
-      args = ['-p', '--output-format', 'json', '--permission-mode', input.allowWrite ? 'acceptEdits' : 'plan'];
-      if (input.sessionId) args.push('--resume', input.sessionId);
-    } else if (binName === 'opencode') {
-      args = ['run', '--format', 'json'];
-      if (input.sessionId) args.push('--session', input.sessionId);
-      args.push(input.prompt);
-    } else {
-      args = ['-p', input.prompt];
-    }
+    const args = buildExternalCliArgs(binName, input);
 
     const fullArgs = [...bin.argsPrefix, ...args];
     return new Promise((resolve, reject) => {
@@ -774,7 +816,16 @@ export class ExternalAgentBridge {
             }
             if (/permission/i.test(type) && (ev?.requestId || ev?.id)) {
               const rid = String(ev.requestId || ev.id);
-              const decision = input.allowWrite ? { kind: 'allow-once' } : { kind: 'reject', message: 'PIG read-only mode' };
+              let decision: Record<string, unknown> = { kind: 'reject', message: 'PIG read-only mode' };
+              if (input.allowWrite) {
+                const grant = input.permissionGrant ?? { cwdRoot: input.cwd, allowedToolKinds: [...DEFAULT_EXTERNAL_WRITE_TOOL_KINDS] };
+                const tc = ev.toolCall && typeof ev.toolCall === 'object'
+                  ? ev.toolCall
+                  : { kind: ev.toolKind || ev.toolName, locations: ev.locations, rawInput: ev.rawInput };
+                decision = isExternalToolAllowed(tc, grant)
+                  ? { kind: 'allow-once' }
+                  : { kind: 'reject', message: 'PIG permission grant does not cover this tool' };
+              }
               void call('permission', { key, requestId: rid, decision }).catch(() => {});
               input.onEvent?.({ type: 'permission', title: ev?.toolCall?.title || type });
               continue;

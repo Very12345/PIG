@@ -626,16 +626,19 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
         };
         if (agentId) input.agentId = agentId;
         if (cwd) input.cwd = cwd;
+        const permitTicket = flagStr(flags, 'permit-ticket', 'permitTicket');
 
         if (url) {
-          const { data } = await httpPostJson(url, '/v1/capabilities/invoke', { capabilityId: 'agent.external.invoke', input });
+          const { data } = await httpPostJson(url, '/v1/capabilities/invoke', {
+            capabilityId: 'agent.external.invoke', input, ...(permitTicket ? { permitTicket } : {}),
+          });
           emitJson({ ok: true, via: 'http', result: data });
           return 0;
         }
         const runtime = await createStartedRuntime(dataDir);
         try {
           const result = await (runtime as any).gateway.invoke('agent.external.invoke', input, {
-            riskClass: 'read_only',
+            ...(permitTicket ? { permitTicket } : {}),
             caller: { type: 'user', id: 'local-user', principalType: 'user', principalId: 'local-user', isLocal: true },
           });
           emitJson({ ok: true, via: 'local', result });
