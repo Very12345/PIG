@@ -100,29 +100,96 @@ function writeNodeNetworkGuard(sandboxDir: string, policy: 'deny' | 'allowlist',
   return filePath;
 }
 
-function pythonNetworkGuardSource(policy: 'deny' | 'allowlist', allowlist: string[]): string {
+/**
+ * Python guard + launcher. The sandboxed program is started as `python pig-sandbox-runner.py <script> [args]`
+ * instead of having the guard prepended to its source, so that:
+ *  - `scriptPath` runs are guarded too (they used to run with no guard while still reporting the policy);
+ *  - user code keeps its own line numbers, encoding declaration and `from __future__` imports;
+ *  - a guard that fails to install aborts the run (fail closed) rather than silently running unguarded.
+ * Interpreter-layer only: code that reaches `_socket` / `ctypes` directly is out of scope (no kernel isolation).
+ */
+function pythonSandboxRunnerSource(policy: 'deny' | 'allowlist', allowlist: string[]): string {
   return [
-    '# PIG sandbox runtime network guard (interpreter layer)',
+    '# PIG sandbox runtime network guard + launcher (interpreter layer)',
     'import socket as _pig_socket',
-    'def _pig_allowed(host):',
-    '    h = str(host or "").lower()',
-    '    if ' + (policy === 'deny' ? 'True' : 'False') + ': return False',
-    '    if h in ("127.0.0.1", "localhost", "::1"): return True',
-    '    return any(h == a.lower() or (a.startswith(".") and h.endswith(a.lower())) for a in ' + JSON.stringify(allowlist) + ')',
-    'def _pig_guard_connect(self, address):',
-    '    host = address[0] if isinstance(address, tuple) else str(address)',
-    '    if not _pig_allowed(host): raise PermissionError("PIG_NETWORK_FORBIDDEN: connection to " + str(host) + " blocked")',
-    '    return self._pig_orig_connect(address)',
-    '_pig_socket.socket._pig_orig_connect = _pig_socket.socket.connect',
-    '_pig_socket.socket.connect = _pig_guard_connect',
-    ...(['deny'].includes(policy) ? [
+    '_PIG_POLICY = ' + JSON.stringify(policy),
+    '_PIG_ALLOW = [str(a).lower() for a in ' + JSON.stringify(allowlist) + ']',
+    '_PIG_LOOPBACK = ("127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1")',
+    '# IPs that an allowlisted *name* resolved to: sockets only ever see the resolved IP, never the name.',
+    '_pig_resolved = set()',
+    'def _pig_norm(host):',
+    '    if isinstance(host, (bytes, bytearray)): host = bytes(host).decode("ascii", "ignore")',
+    '    return str(host or "").lower().split("%", 1)[0]',
+    'def _pig_name_allowed(host):',
+    '    if _PIG_POLICY == "deny": return False',
+    '    h = _pig_norm(host)',
+    '    if not h: return False',
+    '    if h in _PIG_LOOPBACK: return True',
+    '    return any(h == a or (a.startswith(".") and h.endswith(a)) for a in _PIG_ALLOW)',
+    'def _pig_addr_allowed(host):',
+    '    return _pig_name_allowed(host) or (_PIG_POLICY != "deny" and _pig_norm(host) in _pig_resolved)',
+    'def _pig_check(address):',
+    '    host = address[0] if isinstance(address, tuple) else address',
+    '    if not _pig_addr_allowed(host): raise PermissionError("PIG_NETWORK_FORBIDDEN: connection to " + _pig_norm(host) + " blocked")',
+    'def _pig_wrap_resolver(name):',
+    '    orig = getattr(_pig_socket, name, None)',
+    '    if orig is None: return',
+    '    def resolver(host, *a, **k):',
+    '        res = orig(host, *a, **k)',
+    '        if host is not None and _pig_name_allowed(host):',
+    '            if name == "getaddrinfo": ips = [r[4][0] for r in res]',
+    '            elif name == "gethostbyname": ips = [res]',
+    '            else: ips = list(res[2])',
+    '            for ip in ips: _pig_resolved.add(_pig_norm(ip))',
+    '        return res',
+    '    setattr(_pig_socket, name, resolver)',
+    'for _pig_n in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"): _pig_wrap_resolver(_pig_n)',
+    'def _pig_wrap_socket_method(name, address_index):',
+    '    orig = getattr(_pig_socket.socket, name)',
+    '    def guarded(self, *a, **k):',
+    '        # sendto(data, address) / sendto(data, flags, address): the address is always the last positional.',
+    '        _pig_check(a[address_index] if a else k.get("address"))',
+    '        return orig(self, *a, **k)',
+    '    setattr(_pig_socket.socket, name, guarded)',
+    '_pig_wrap_socket_method("connect", 0)',
+    '_pig_wrap_socket_method("connect_ex", 0)',
+    '_pig_wrap_socket_method("sendto", -1)',
+    ...(policy === 'deny' ? [
       'import subprocess as _pig_subprocess, os as _pig_os',
       'def _pig_block_spawn(*a, **k): raise PermissionError("PIG_SANDBOX_SPAWN_FORBIDDEN: child_process disabled in network-denied sandbox")',
       '_pig_subprocess.Popen = _pig_block_spawn',
-      '_pig_os.system = _pig_block_spawn',
+      'for _pig_n in ("system", "popen", "startfile", "posix_spawn", "posix_spawnp",',
+      '               "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",',
+      '               "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe"):',
+      '    if hasattr(_pig_os, _pig_n): setattr(_pig_os, _pig_n, _pig_block_spawn)',
     ] : []),
+    'def _pig_main():',
+    '    import os, sys, tokenize, types',
+    '    if len(sys.argv) < 2: raise SystemExit("pig-sandbox-runner: missing script path")',
+    '    target = sys.argv[1]',
+    '    sys.argv = sys.argv[1:]',
+    '    sys.path[0] = os.path.dirname(os.path.abspath(target))',
+    '    main = types.ModuleType("__main__")',
+    '    main.__file__ = target',
+    '    sys.modules["__main__"] = main',
+    '    try:',
+    '        with tokenize.open(target) as fh: source = fh.read()',
+    '        exec(compile(source, target, "exec", dont_inherit=True), main.__dict__)',
+    '    except SystemExit: raise',
+    '    except BaseException as exc:',
+    '        tb = exc.__traceback__',
+    '        tb = tb.tb_next if tb is not None else None  # hide the launcher frame',
+    '        sys.excepthook(type(exc), exc.with_traceback(tb), tb)',
+    '        raise SystemExit(1)',
+    '_pig_main()',
     '',
   ].join('\n');
+}
+
+function writePythonSandboxRunner(sandboxDir: string, policy: 'deny' | 'allowlist', allowlist: string[]): string {
+  const filePath = path.join(sandboxDir, 'pig-sandbox-runner.py');
+  fs.writeFileSync(filePath, pythonSandboxRunnerSource(policy, allowlist), 'utf8');
+  return filePath;
 }
 
 const ENV_WHITELIST_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'LANG', 'USERPROFILE'] as const;
@@ -405,8 +472,7 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
       } else {
         const scriptName = parsed.language === 'node' ? 'script.mjs' : 'script.py';
         scriptArg = path.join(sandboxPath, scriptName);
-        const prefix = parsed.language === 'python' && netPolicyActive ? pythonNetworkGuardSource(networkPolicy as 'deny' | 'allowlist', parsed.networkAllowlist ?? []) : '';
-        fs.writeFileSync(scriptArg, prefix + (parsed.code ?? ''), 'utf8');
+        fs.writeFileSync(scriptArg, parsed.code ?? '', 'utf8');
       }
 
       const extraArgs = parsed.args ?? [];
@@ -415,7 +481,11 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         ...(networkPolicy !== 'unrestricted' && parsed.language === 'node' ? ['--require', writeNodeNetworkGuard(sandboxPath, networkPolicy, parsed.networkAllowlist ?? [])] : []),
       ];
       const nodeExecArgs = [...nodeFlags, scriptArg, ...extraArgs];
-      const pythonExecArgs = [scriptArg, ...extraArgs];
+      const pythonExecArgs = [
+        ...(netPolicyActive && parsed.language === 'python' ? [writePythonSandboxRunner(sandboxPath, networkPolicy as 'deny' | 'allowlist', parsed.networkAllowlist ?? [])] : []),
+        scriptArg,
+        ...extraArgs,
+      ];
       const candidates: Array<{ exe: string; args: string[] }> =
         parsed.language === 'node'
           ? [{ exe: process.execPath, args: nodeExecArgs }]
