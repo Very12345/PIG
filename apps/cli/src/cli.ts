@@ -2,8 +2,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { NodeRuntime, startMockOpenAiServer } from '@pig/runtime';
+import { pathToFileURL } from 'node:url';
+import { NodeRuntime, runAllScenarios, runScenario, startMockOpenAiServer } from '@pig/runtime';
 
 export interface RunCliOptions {
   stdout?: (s: string) => void;
@@ -154,13 +154,8 @@ function sanitizeProviderForOutput(p: Record<string, any>): Record<string, any> 
   return out;
 }
 
-async function createStartedRuntime(dataDir: string): Promise<any> {
-  const cfg = readConfigFile(dataDir);
-  const opts: Record<string, any> = { dataDir };
-  if (Object.keys(cfg).length > 0) opts.config = cfg;
-  const runtime: any = new (NodeRuntime as any)(opts);
-  await runtime.start();
-  return runtime;
+async function createStartedRuntime(dataDir: string): Promise<NodeRuntime> {
+  return new NodeRuntime({ dataDir, config: readConfigFile(dataDir) }).start();
 }
 
 async function httpPostJson(baseUrl: string, route: string, body: unknown): Promise<{ status: number; data: any }> {
@@ -181,59 +176,6 @@ async function httpPostJson(baseUrl: string, route: string, body: unknown): Prom
     throw new Error(`HTTP ${res.status} ${url}: ${JSON.stringify(data)}`);
   }
   return { status: res.status, data };
-}
-
-async function loadScenariosModule(): Promise<{ runScenario?: any; runAllScenarios?: any }> {
-  const errors: string[] = [];
-  try {
-    const pkg: any = await import('@pig/runtime');
-    if (typeof pkg.runScenario === 'function' || typeof pkg.runAllScenarios === 'function') {
-      return pkg;
-    }
-  } catch (err) {
-    errors.push(`@pig/runtime: ${(err as Error)?.message || String(err)}`);
-  }
-
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, '../../../packages/runtime/dist/scenarios.js'),
-    path.resolve(here, '../../packages/runtime/dist/scenarios.js'),
-    path.resolve(here, '../../../packages/runtime/src/scenarios.ts'),
-    path.resolve(here, '../../packages/runtime/src/scenarios.ts'),
-    path.resolve(process.cwd(), 'packages/runtime/dist/scenarios.js'),
-    path.resolve(process.cwd(), 'packages/runtime/src/scenarios.ts'),
-  ];
-  for (const file of candidates) {
-    if (!fs.existsSync(file)) continue;
-    try {
-      const mod: any = await import(/* @vite-ignore */ pathToFileURL(file).href);
-      if (typeof mod?.runScenario === 'function' || typeof mod?.runAllScenarios === 'function') return mod;
-      if (mod?.default && (typeof mod.default.runScenario === 'function' || typeof mod.default.runAllScenarios === 'function')) {
-        return mod.default;
-      }
-    } catch (err) {
-      errors.push(`${file}: ${(err as Error)?.message || String(err)}`);
-    }
-  }
-  throw new Error('无法加载场景模块 scenarios（runScenario / runAllScenarios）：' + errors.join(' | '));
-}
-
-async function getScenarioBridge(runtime: any): Promise<any> {
-  if (runtime?.scenarioBridge && typeof runtime.scenarioBridge.executeBridge === 'function') {
-    return runtime.scenarioBridge;
-  }
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, '../../../packages/runtime/dist/scenario-bridge.js'),
-    path.resolve(here, '../../packages/runtime/dist/scenario-bridge.js'),
-  ];
-  for (const file of candidates) {
-    if (!fs.existsSync(file)) continue;
-    const mod: any = await import(/* @vite-ignore */ pathToFileURL(file).href);
-    const Ctor = mod?.ScenarioBridgeEngine ?? mod?.default?.ScenarioBridgeEngine ?? mod?.default;
-    if (typeof Ctor === 'function') return new Ctor({ runtime, pluginEcosystem: runtime.pluginEcosystem });
-  }
-  throw new Error('无法加载 ScenarioBridgeEngine（请确认 packages/runtime 已构建）');
 }
 
 function defaultTaskDag(goal: string): Record<string, unknown> {
@@ -744,9 +686,8 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
         : (positionals[1] ?? flagStr(flags, 'n', 'id'));
       if (isTechCheck && nRaw === undefined) {
         // techcheck 不带编号：运行完整旧技术验证套件 T01..T15
-        const mod = await loadScenariosModule();
         const dirFlag = flagStr(flags, 'dir', 'data-dir', 'dataDir');
-        const summary = await mod.runAllScenarios(dirFlag ? { dataDir: path.resolve(dirFlag), dir: path.resolve(dirFlag) } : {});
+        const summary = await runAllScenarios(dirFlag ? { dataDir: path.resolve(dirFlag) } : {});
         emitJson({ ...summary, suite: 'technical_verification', note: '技术验证套件 T01..T15，非应用场景能力覆盖矩阵' });
         return Number(summary?.failed ?? 0) > 0 ? 1 : 0;
       }
@@ -763,19 +704,16 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
       let report: any;
       try {
         if (legacyTech) {
-          const mod = await loadScenariosModule();
-          if (typeof mod.runScenario !== 'function') throw new Error('scenarios 模块未导出 runScenario');
           const mockUrl = flagStr(flags, 'mock-url', 'mockProviderUrl');
-          const techReport = await mod.runScenario(runtime, n, mockUrl ? { mockProviderUrl: mockUrl } : undefined);
+          const techReport = await runScenario(runtime, n, mockUrl ? { mockProviderUrl: mockUrl } : undefined);
           report = { ...techReport, note: '旧技术验证脚本（非《应用场景能力覆盖矩阵》编号；矩阵场景请去掉 --legacy-tech 或使用 pig scenario）' };
         } else {
-          const sb = await getScenarioBridge(runtime);
           const inputRaw = flagStr(flags, 'input');
           const scenarioInput = inputRaw ? JSON.parse(inputRaw) : {};
           const autoEnsure = flags.autoEnsure === undefined && flags['auto-ensure'] === undefined
             ? true
             : flagBool(flags, 'autoEnsure', 'auto-ensure');
-          const bridgeReport = await sb.executeBridge(n, scenarioInput, { autoEnsurePlugins: autoEnsure });
+          const bridgeReport = await runtime.scenarioBridge.executeBridge(n, scenarioInput, { autoEnsurePlugins: autoEnsure });
           report = {
             suite: 'matrix_scenarios',
             title: bridgeReport.scenarioTitle,
@@ -799,24 +737,7 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
     if (cmd === 'demo') {
       const dirFlag = flagStr(flags, 'dir', 'data-dir', 'dataDir');
       if (flagBool(flags, 'legacy-tech', 'legacyTech')) {
-        const mod = await loadScenariosModule();
-        const summary = typeof mod.runAllScenarios === 'function'
-          ? await mod.runAllScenarios(dirFlag ? { dataDir: path.resolve(dirFlag), dir: path.resolve(dirFlag) } : {})
-          : await (async () => {
-              const reports: any[] = [];
-              for (let i = 1; i <= 15; i++) {
-                const dataDir = dirFlag
-                  ? path.join(path.resolve(dirFlag), `tech-${i}`)
-                  : fs.mkdtempSync(path.join(os.tmpdir(), `pig-tech-${i}-`));
-                const rt = await createStartedRuntime(dataDir);
-                try { reports.push(await mod.runScenario(rt, i)); }
-                finally {
-                  await rt.stop();
-                  if (!dirFlag) { try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* ignore */ } }
-                }
-              }
-              return { suite: 'technical_verification', total: reports.length, passed: reports.filter((r) => r.status === 'passed').length, failed: reports.filter((r) => r.status === 'failed').length, reports };
-            })();
+        const summary = await runAllScenarios(dirFlag ? { dataDir: path.resolve(dirFlag) } : {});
         if (!flagBool(flags, 'json')) {
           for (const r of (summary?.reports ?? [])) out(`[${r.technicalId || r.scenarioId}] ${r.title} -> ${r.status}`);
         }
@@ -830,10 +751,10 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
       const runtime = await createStartedRuntime(dataDir);
       const reports: any[] = [];
       try {
-        const sb = await getScenarioBridge(runtime);
-        const catalog = typeof sb.listCatalog === 'function' ? await sb.listCatalog() : [];
+        const sb = runtime.scenarioBridge;
+        const catalog = await sb.listCatalog();
         for (let n = 1; n <= 15; n++) {
-          const metaTitle = catalog.find((c: any) => Number(c.scenarioId) === n)?.title;
+          const metaTitle = catalog.find((c) => c.scenarioId === n)?.title;
           const r = await sb.executeBridge(n, {}, { autoEnsurePlugins: true });
           reports.push({ suite: 'matrix_scenarios', ...r, title: r.scenarioTitle || metaTitle });
         }

@@ -31,7 +31,7 @@ import { ConnectorManager, createBuiltinConnectors } from '@pig/connector-core';
 import * as EvolutionModule from '@pig/evolution-core';
 
 import { LifecycleManager } from './lifecycle.js';
-import { SubprocessUnitHost } from './unit-host.js';
+import { resolveUnitEntryUrl, SubprocessUnitHost } from './unit-host.js';
 import { ModelStore } from './model-store.js';
 import { PackageManager } from './package-manager.js';
 import { ExternalAgentBridge } from './external-agent/bridge.js';
@@ -85,6 +85,25 @@ export interface NodeRuntimeOptions {
 }
 
 const DEFAULT_HASH_MODEL_ID = 'pig-deterministic-hash-1024';
+
+function localEmbeddingPath(value: unknown, field: 'modelDir' | 'modulePath'): string | undefined {
+  if (value == null || value === '') return undefined;
+  const invalid = () => new PigException('PIG_INVALID_ARGUMENT', 'embedding.' + field + ' 必须是本机路径或本机 file: URL');
+  if (typeof value !== 'string' || !value.trim()) throw invalid();
+  let local = value;
+  // Windows 盘符是绝对路径。先解码 file: URL，子进程 import 时再统一编码一次。
+  if (!path.isAbsolute(value) && /^[a-z][a-z\d+.-]*:/i.test(value.trimStart())) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'file:' || url.host || url.search || url.hash) throw invalid();
+      local = fileURLToPath(url);
+    } catch {
+      throw invalid();
+    }
+  }
+  if (local.includes('\0') || /^[\\/]{2}/.test(local)) throw invalid();
+  return path.resolve(local);
+}
 
 function makeLocalId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -350,6 +369,7 @@ export class NodeRuntime {
   readonly config: Record<string, any>;
   readonly embeddingModelId: string;
   private transformersEmbeddingHost?: SubprocessUnitHost;
+  private readonly selectedEmbeddingHost?: SubprocessUnitHost;
   private asrUnitHost?: SubprocessUnitHost;
   readonly logger: any;
 
@@ -441,6 +461,9 @@ export class NodeRuntime {
   private stopPromise?: Promise<void>;
 
   constructor(opts: NodeRuntimeOptions = {}) {
+    const embCfg = opts.config?.embedding ?? {};
+    const configuredBgeDir = localEmbeddingPath(embCfg.modelDir, 'modelDir');
+    const configuredTfModule = localEmbeddingPath(embCfg.modulePath, 'modulePath');
     this.dataDir = path.resolve(opts.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'pig-runtime-')));
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.nodeId = opts.nodeId ?? (typeof opts.config?.nodeId === 'string' ? opts.config.nodeId : makeLocalId('node'));
@@ -540,33 +563,30 @@ export class NodeRuntime {
       }
       return localDir;
     };
-    const bgeResolvedDir = linkCachedModel('embedding-bge-m3-q8', 'config.json');
+    const bgeResolvedDir = configuredBgeDir ?? linkCachedModel('embedding-bge-m3-q8', 'config.json');
     const asrResolvedDir = linkCachedModel('asr-paraformer-zh-int8', 'model.int8.onnx');
     const asrCfg = (this.config as Record<string, any>).asr ?? {};
-    const embCfg = (this.config as Record<string, any>).embedding ?? {};
 
     // transformers.js 运行库路径（隔离目录安装，核心包零原生依赖）
-    let tfMjsPath = String(embCfg.modulePath || '');
-    if (!tfMjsPath || !fs.existsSync(tfMjsPath)) {
+    let tfMjsPath = configuredTfModule;
+    if (!tfMjsPath) {
       const cand = path.join(repoRoot, '.poc-cache', 'embedding-runtime', 'node_modules', '@huggingface', 'transformers', 'dist', 'transformers.node.mjs');
       if (fs.existsSync(cand)) tfMjsPath = cand;
     }
     const bgeModelReady = fs.existsSync(path.join(bgeResolvedDir, 'config.json')) || fs.existsSync(path.join(bgeResolvedDir, 'onnx'));
     const useTransformersEmbed = embCfg.backend !== 'hash-fallback'
       && (embCfg.backend === 'transformers' || (bgeModelReady && Boolean(tfMjsPath)));
+    const embeddingEntryUrl = useTransformersEmbed ? resolveUnitEntryUrl('embedding') : undefined;
+    if (useTransformersEmbed && !embeddingEntryUrl) {
+      this.logger.warn?.('Transformers Unit unavailable, falling back to BM25');
+    }
     this.embeddingModelId = useTransformersEmbed ? String(embCfg.modelId || 'Xenova/bge-m3') : DEFAULT_HASH_MODEL_ID;
-    if (useTransformersEmbed) {
+    if (embeddingEntryUrl) {
       const bgeModelDir = bgeResolvedDir;
-      let unitEntryPath = '';
-      try {
-        unitEntryPath = pathToFileURL(createRequire(import.meta.url).resolve('@pig/unit-embedding-bge')).href;
-      } catch {
-        unitEntryPath = pathToFileURL(path.resolve(process.cwd(), 'units/embedding-bge/dist/index.js')).href;
-      }
       const tfWrapperPath = path.join(this.dataDir, 'unit-wrappers', 'embedding-transformers-runner.mjs');
       fs.mkdirSync(path.dirname(tfWrapperPath), { recursive: true });
       fs.writeFileSync(tfWrapperPath, [
-        `import { EmbeddingBgeUnit } from ${JSON.stringify(unitEntryPath)};`,
+        `import { EmbeddingBgeUnit } from ${JSON.stringify(embeddingEntryUrl)};`,
         'let unit = null;',
         'export async function run(input) {',
         '  if (!unit) unit = new EmbeddingBgeUnit({ backend: "transformers", modelDir: ' + JSON.stringify(bgeModelDir) + ' });',
@@ -1012,6 +1032,8 @@ export class NodeRuntime {
       requestTimeoutMs: 15_000,
       maxRestartsPerWindow: 5,
     });
+    // 缺少指定模型的 Unit 时，让调用方回退到关键词检索，避免把哈希向量写入该模型的索引。
+    this.selectedEmbeddingHost = useTransformersEmbed ? this.transformersEmbeddingHost : this.embeddingHost;
     this.echoHost = new SubprocessUnitHost({
       unitId: 'echo-unit',
       entryPath: path.join(this.unitWrappersDir, 'echo-runner.mjs'),
@@ -1033,9 +1055,11 @@ export class NodeRuntime {
         sherpaMain = createRequire(path.join(sherpaPkgDir, 'package.json')).resolve('sherpa-onnx-node');
       }
     } catch { sherpaMain = ''; }
-    if (fs.existsSync(path.join(asrModelDir, 'model.int8.onnx')) && sherpaMain) {
-      const asrEntryUrl = pathToFileURL(path.resolve(process.cwd(), 'units/asr-paraformer/dist/index.js')).href;
+    const asrEntryUrl = sherpaMain && fs.existsSync(path.join(asrModelDir, 'model.int8.onnx'))
+      ? resolveUnitEntryUrl('asr') : undefined;
+    if (asrEntryUrl) {
       const wrapperPath = path.join(this.unitWrappersDir, 'asr-sherpa-runner.mjs');
+      fs.mkdirSync(this.unitWrappersDir, { recursive: true });
       fs.writeFileSync(wrapperPath, [
         `import { AsrParaformerUnit } from ${JSON.stringify(asrEntryUrl)};`,
         'let unit = null;',
@@ -1372,8 +1396,14 @@ export class NodeRuntime {
       { networkDependency: 'offline_capable', modelReady: true },
     );
     this.registerCapability(
-      { capabilityId: 'ai.pig.embedding.embed', riskClass: 'read_only', hostOpId: 'embed', timeoutMs: 120_000, unitHost: this.transformersEmbeddingHost ?? this.embeddingHost, networkDependency: 'offline_capable' },
-      { networkDependency: 'offline_capable', modelReady: true },
+      {
+        capabilityId: 'ai.pig.embedding.embed', riskClass: 'read_only', hostOpId: 'embed',
+        timeoutMs: 120_000, networkDependency: 'offline_capable',
+        ...(this.selectedEmbeddingHost ? { unitHost: this.selectedEmbeddingHost } : {
+          handler: () => { throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Embedding Unit @pig/unit-embedding-bge is unavailable'); },
+        }),
+      },
+      { networkDependency: 'offline_capable', modelReady: Boolean(this.selectedEmbeddingHost) },
     );
     this.registerCapability(
       { capabilityId: 'unit.echo', riskClass: 'read_only', timeoutMs: 20_000, unitHost: this.echoHost },

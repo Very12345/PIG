@@ -33,6 +33,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { PigException, toPigException } from '@pig/contract';
 import type { NodeRuntime } from './node-runtime.js';
+import { resolveUnitEntryUrl, SubprocessUnitHost } from './unit-host.js';
 
 export interface ScenarioReport {
   scenarioId: number;
@@ -126,20 +127,6 @@ async function codeOf(fn: () => unknown | Promise<unknown>): Promise<{ ok: boole
     const pig = toPigException(err);
     return { ok: false, code: pig?.code ?? err?.code ?? 'UNKNOWN', message: pig?.message ?? String(err) };
   }
-}
-
-function resolveWorkspaceRoot(): string {
-  const starts = [process.cwd(), path.dirname(fileURLToPath(import.meta.url))];
-  for (const start of starts) {
-    let dir = start;
-    for (let i = 0; i < 6; i++) {
-      if (fs.existsSync(path.join(dir, 'units', 'asr-paraformer', 'src', 'index.ts'))) return dir;
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  }
-  return process.cwd();
 }
 
 /** 纯 Node HTTP 兜底 OpenAI Mock（优先使用 ./mock-openai.js 的 startMockOpenAiServer）。 */
@@ -693,12 +680,11 @@ async function scenario6AsrDataFlow(rt: any, opts?: RunScenarioOptions): Promise
   let subprocessPidSeen: number | undefined;
 
   // 2. 优先通过 SubprocessUnitHost 子进程跑真实 AsrParaformerUnit（显式 backend:'mock'，模型未装时绝不伪装）
-  const HostCtor = rt.codeExecHost?.constructor;
-  const unitEntry = path.join(resolveWorkspaceRoot(), 'units', 'asr-paraformer', 'src', 'index.ts');
-  if (typeof HostCtor === 'function' && fs.existsSync(unitEntry)) {
-    const host = new HostCtor({
+  const asrEntryUrl = resolveUnitEntryUrl('asr');
+  if (asrEntryUrl) {
+    const host = new SubprocessUnitHost({
       unitId: 'asr-paraformer-scenario6',
-      entryPath: unitEntry,
+      entryPath: fileURLToPath(asrEntryUrl),
       capabilities: ['ai.pig.asr.transcribe'],
       requestTimeoutMs: 25_000,
     });

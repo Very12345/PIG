@@ -113,6 +113,20 @@ export function buildUnitChildEnv(
   return out;
 }
 
+/** 子进程可能从数据目录启动，先在 runtime 包中按 ESM 的 import 条件解析入口。 */
+export function resolveUnitEntryUrl(unit: 'embedding' | 'asr'): string | undefined {
+  try {
+    const url = unit === 'embedding'
+      ? import.meta.resolve('@pig/unit-embedding-bge')
+      : import.meta.resolve('@pig/unit-asr-paraformer');
+    // Node 也会为尚未构建的 exports 目标返回 URL。
+    return fs.statSync(new URL(url), { throwIfNoEntry: false })?.isFile() ? url : undefined;
+  } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 'ERR_MODULE_NOT_FOUND') return undefined;
+    throw err;
+  }
+}
+
 function resolveChildScript(): string {
   const scriptPath = fileURLToPath(new URL('./unit-host-child.mjs', import.meta.url));
   if (fs.existsSync(scriptPath)) return scriptPath;

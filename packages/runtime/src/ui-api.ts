@@ -1330,7 +1330,26 @@ export async function handleUiHttpRequest(
         const cfgFile = path.join(runtime.dataDir, 'pig.config.json');
         let cfg: Record<string, any> = {};
         try { if (fs.existsSync(cfgFile)) cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch { /* ignore */ }
-        const allowedTop = ['dataFlow', 'deployment', 'life', 'quietHours', 'energyMode', 'ownedNodesOnly', 'embedding', 'proactiveEnabled'];
+        const allowedTop = ['dataFlow', 'deployment', 'life', 'quietHours', 'energyMode', 'ownedNodesOnly', 'proactiveEnabled'];
+        let liveEmbedding: Record<string, unknown> | undefined;
+        if (body.embedding !== undefined) {
+          if (!body.embedding || typeof body.embedding !== 'object' || Array.isArray(body.embedding)) {
+            throw new PigException('PIG_INVALID_ARGUMENT', 'embedding 必须是配置对象');
+          }
+          // 本机加载路径只允许原值回送。磁盘和运行实例可能有不同的本地配置，分别保留。
+          const savedEmbedding: Record<string, unknown> = { ...body.embedding };
+          const nextEmbedding = { ...savedEmbedding };
+          for (const key of ['modelDir', 'modulePath']) {
+            if (Object.hasOwn(savedEmbedding, key) && savedEmbedding[key] !== cfg.embedding?.[key]) {
+              throw new PigException('PIG_FORBIDDEN', 'embedding.' + key + ' 只能在本机配置');
+            }
+            if (cfg.embedding?.[key] !== undefined) savedEmbedding[key] = cfg.embedding[key];
+            if (runtime.config?.embedding?.[key] !== undefined) nextEmbedding[key] = runtime.config.embedding[key];
+            else delete nextEmbedding[key];
+          }
+          cfg.embedding = savedEmbedding;
+          liveEmbedding = nextEmbedding;
+        }
         for (const k of allowedTop) {
           if (body[k] !== undefined) cfg[k] = body[k];
         }
@@ -1340,6 +1359,7 @@ export async function handleUiHttpRequest(
         // 同步更新运行实例 runtime.config 与 Core setter，使设置立即生效
         if (runtime.config && typeof runtime.config === 'object') {
           for (const k of allowedTop) if (body[k] !== undefined) (runtime.config as any)[k] = body[k];
+          if (liveEmbedding) runtime.config.embedding = liveEmbedding;
         }
         if (body.energyMode !== undefined) {
           try { await Promise.resolve((runtime.energy as any).setMode(body.energyMode)); } catch { /* ignore */ }
