@@ -338,10 +338,10 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 以下能力均有实际代码实现并通过了最近一次全量测试与集成验证（具体数字以 `docs/impl/verification-report.json` 为准）：
 
-1. **统一契约与运行时底座**：28 个 workspace 包全量 TypeScript 编译与 typecheck 通过；基于 `node:sqlite` 的真实文件数据库（WAL + SAVEPOINT 事务）与 `contract` Zod 校验；Ed25519 节点身份与请求签名。
+1. **统一契约与运行时底座**：29 个 workspace 包全量 TypeScript 编译与 typecheck 通过；基于 `node:sqlite` 的真实文件数据库（WAL + SAVEPOINT 事务）与 `contract` Zod 校验；Ed25519 节点身份与请求签名。
 2. **权限与安全（本轮重点整改项）**：
    - Cedar WASM 策略内核（`forbid` 优先、隐式拒绝）+ 8 维 Grant 与配额账本 + Ed25519 `ExecutionPermit`（参数哈希绑定、Once 原子核销防重放、跨机签发票验签）；
-   - Vault 信封加密（Windows 真实 DPAPI 保护主密钥、凭据目标域名固定防外泄、秘密回显剥离）；
+   - Vault 信封加密（Windows 真实 DPAPI、macOS Keychain、Linux Secret Service `secret-tool` 保护主密钥，支持 passphrase/file_key，凭据目标域名固定防外泄、秘密回显剥离）；
    - 非回环 `/mcp`、`/a2a` 强制鉴权，节点签名与手机 Bearer 双轨分流（互信节点跨机调用不再被手机 token 门误拦）；CSRF/Origin 防护与细粒度设备 scope；
    - `read_only` 不再绕过 Policy 与急停；急停拦截代码执行并广播吊销与任务取消；外部工具污点（`paramsContainUntrusted`）触发非只读操作强制审批。
 3. **插件与 Connector 沙箱**：插件脚本、能力与模型入口全部在**独立子进程**执行，主进程不直接 `import` 插件代码；通过白名单 RPC `ctx` 代理服务，跨插件/外部 Vault 秘密读取返回 `PIG_FORBIDDEN`；权限差集审批（未批准不切换现役目录）、版本保留与回滚、属主能力注销保护。非白名单 Connector 强制走 `Tier-P` 子进程宿主与 Host 白名单网络代理。
@@ -349,8 +349,8 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 5. **Memory 与 Context**：`memory_items + memory_ops` 权威、1:1 图谱与 `pending_edges` 诚实降级、来源信任防伪造（非用户自报 `user_stated` 降级 provisional）、五护栏与因果墓碑合并；Context 7 槽预算、真实 `policyGate` 与 DataFlow 门控（`owned_nodes_only`）、redact 各层只输出脱敏文本、不可变 Snapshot。
 6. **Calc / Energy / 离线与工作流**：PowerSnapshot 缺失标 `unknown`、保守区间估算与账本预留、六层优先级与 L2 LLM 排序真实注入、OfflinePreflight 9 项检查与 ADR-0038 Task 票；Workflow 持久状态机、租约续约 fencing、检查点 Pin、外部副作用超时/丢失标 `uncertain` 并暂停等待人工核对（绝不盲重发）；跨机 `compute.code.exec` 真实执行与超时树杀。
 7. **插件生态与场景桥接**：6 个官方插件（speech-suite、feishu、email、ics-calendar、rss-reader、web-clipper）真实协议实现与安全修正；15 个场景在 `/console` 场景 Studio 与 CLI 可统一调度，诚实区分 `autonomous_full` 与替代/夹具模式。
-8. **多端与桌宠**：Web 控制台（Core 拓扑/内部视图/实时配置、插件市场）、移动/平板 PWA（quad3 壳、语音输入与通话、SAS 配对）、Windows 桌面四足/分层小猪与 3D 查看器；Android Debug APK 可真实 Gradle 编译，HarmonyOS 未签名 HAP 可脚本编译。
-9. **最近一次完整全量测试与 CI**：合并外部贡献 PR #1～#9 后的代码（含 Workflow 并发、流式同步、macOS Keychain/电源、Python 沙箱加固、ICS 月末时区修复、`allowlist` 子进程防绕过，以及包入口收口、HTTP scope 鉴权一致性、外部智能体写权限 Permit 收敛、Windows 原子改名重试等）在 Windows 上运行 `verify-all.mjs` 结果为 `ok: true`（build 0、typecheck 0、lint-imports 0、CLI 冒烟 0，Vitest **703 通过 / 0 失败 / 1 跳过**，共 704 项），报告见 `docs/impl/verification-report.json`；GitHub Actions CI（Ubuntu 核心测试子集）在 `main` 最新合并提交上运行通过（`success`）。后续改动请以重新运行 `node scripts/verify-all.mjs` 的结果与最新 CI 状态为准。
+8. **多端与桌宠**：Web 控制台（Core 拓扑/内部视图/实时配置、插件市场）、移动/平板 PWA（quad4 壳、语音输入与通话、SAS 配对）、Windows 桌面四足/分层小猪与 3D 查看器；Android Debug APK 可真实 Gradle 编译，HarmonyOS 未签名 HAP 可脚本编译。
+9. **近期完成的主线任务与官方验收**：`CONTRIBUTING.md` 中 T-01～T-15 任务包均已完成或闭环，包括：Agent 子委派有界并发池与原子预算预扣（T-02）、L2 `h2s://` 自动发布与目录同步（T-05）、官方 `@modelcontextprotocol/sdk@1.32.3` Streamable HTTP + OAuth 2.1（T-06）、A2A 1.0 契约与官方 `@ag-ui/core@1.0.7` AG-UI 事件模型对齐（T-07）、ADR-0013 独立浏览器 Profile 宿主（T-08）、S06 双路 30s 分段与低电保录音状态机（T-09）、跨平台 TTS Provider 与分段拼接不截断（T-10）、macOS/Linux Vault 桥（T-11）、隐私泄漏自动门禁与 CI 双系统矩阵（T-12/T-13/T-15）、签发者签名跨机撤销 gossip（T-14）。最近一次在 Windows 上运行 `node scripts/verify-all.mjs` 结果为 **`ok: true`**（UI 同步 0、build 0、typecheck 0、`lint:imports` 0、`lint:privacy` 0、CLI 冒烟 0，Vitest **740 通过 / 0 失败 / 0 跳过**，共 740 项，耗时约 532s），报告见 `docs/impl/verification-report.json`；CI 工作流已配置 `ubuntu-latest` + `windows-latest` 矩阵（含 `lint:imports`、`lint:privacy`、ADR 审计与核心测试子集），具体云端运行状态以推送后 GitHub Actions 结果为准。后续改动请以重新运行 `node scripts/verify-all.mjs` 的结果与最新 CI 状态为准。
 
 ---
 
@@ -358,7 +358,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 以下功能**尚未实现或未达到计划书完整标准**，使用时请勿当成已完成能力：
 
-1. **ADR-0013 完整浏览器三级登录态宿主**：尚未实现 MV3 浏览器扩展“选 tab 绑定共享会话” + Playwright 持久独立 Profile 双通道完整宿主。场景 4（ChatGPT 网页版物理讨论）当前在无已绑定浏览器会话时会明确降级为普通 LLM 并标注“非 full 替代”。
+1. **ADR-0013 Tier-1 MV3 浏览器扩展选 tab 共享通道**：Tier-2 独立 Profile 宿主（`adapters/browser-profile`，`launchPersistentContext`、0700 目录权限、域名白名单逐跳重定向拦截、DOM 污点标记）已实现；但 Tier-1 “用户在日常浏览器通过扩展显式选 tab 绑定共享（tabId+origin+TTL+token、不导 Cookie）”尚未实现。场景 4（ChatGPT 网页版物理讨论）默认未接入浏览器宿主时仍明确降级并标注“非 full 替代”；S06 实时双路采集目前也仅完成 `DualChannelCaptureSession` 状态机与 30s/低电逻辑，原生 WASAPI 双路采集设备后端尚未接入（真实双路未覆盖时场景 6 输入标 `sampleAudioFixture`/`simulated` 不冒充真实采集）。
 2. **外部平台专用 Connector 与账号参数**：
    - 校内树洞、教务课表系统、PKUKnow、学校作业平台的专用登录与接口适配（对应 `U-01`~`U-04`）未预置真实站点参数，需用户填写地址/导出文件或使用通用接口；
    - 机械猪实体硬件 BLE/串口协议（`U-05`）未定义，当前 Pet 主要为软件桌宠与通用 `PetAdapter` 接口；
@@ -367,14 +367,11 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
    - 当前 Kotlin 壳以 WebView + 悬浮窗 + 保活服务框架为主，尚未完成把完整 Node Runtime 内嵌进 APK 并在应用内直接拉起；
    - Termux 跨 UID 外部监管与 Node 子进程直接拉起未达到 ADR-0010 的完整无缝自启形态（详见 `platforms/android/README.md`）；
    - NPU/GPU 硬件加速未做真机实测适配，不声明加速器可用。
-4. **WASM Tier-W 插件沙箱与官方 SDK 对齐**：插件/Connector 当前生产隔离为子进程（Tier-P）+ 内置白名单（Tier-N），Tier-W WASM 沙箱未接入执行链（显式拒绝未就绪声明）；MCP/A2A/AG-UI 适配器目前为自研协议桥（A2A wire 为 v0.3 风格、MCP 已落地 stdio 客户端），尚未全面切换为锁定的官方 SDK 完整实现（MCP Streamable HTTP + OAuth 2.1 客户端、A2A 最新规范对齐）。
-5. **分布式协调与流式传输深水区**：
-   - 跨分区独立的 `Lease Authority` 服务实例未单独部署；
-   - DataCore 跨机同步 blob 仍走 HTTP JSON base64，未实现流式 `.part` 分块落盘续传；
-   - 跨机 SSE `/v1/stream/:taskId` 在 `resumeTask` 切换 `attemptId` 后，旧在线订阅连接需客户端重连才能收到新 attempt 流。
+4. **WASM Tier-W 插件沙箱未接入执行链**：插件/Connector 当前生产隔离为子进程（Tier-P）+ 内置白名单（Tier-N），Tier-W WASM 沙箱未接入执行链（显式拒绝未就绪声明）。协议适配方面：MCP 已接入官方 `@modelcontextprotocol/sdk@1.32.3`（Streamable HTTP + OAuth 2.1 PKCE 客户端 + 官方 Server/Client，旧 JSON-RPC 兼容路径保留）；AG-UI 已对齐官方 `@ag-ui/core@1.0.7` 事件模型并通过官方 `EventSchema` 校验；A2A 已按官方 1.0 proto3 JSON 规范契约实现对齐（因 `@a2a-js/sdk@1.3.0` 依赖原生 `better-sqlite3` 未直接引入该包，已用官方 1.3.0 Client 实测互通），旧 v0.3 wire 作为兼容保留。
+5. **分布式协调深水区**：跨分区独立的 `Lease Authority` 服务实例未单独部署。DataCore 跨机 blob 已支持默认开启的流式分块 Range 下载写入 `.part` 断点续传与原子改名（旧对端回退 JSON base64），SSE 续流已在原 `attempt_id` 契约下支持 `lastSeq` 回放连续性；十万级对象下 256 桶增量清单优化仍属可选未做项。
 6. **Provider 商业账本与多目标智能成本**：Token 本地计数已有，但各云厂商订阅额度/实时单价/账单配额账本与按价格多目标自动排序未接入，不伪造美元成本估算。
 7. **HarmonyOS 真机验证与上架签名**：当前 HAP 仅未签名编译通过，未在真机或模拟器完成端到端运行验证，也未配置发布签名。
-8. **工程规范补充项**：ESLint `no-restricted-imports` 自动检查配置文件（ADR-0044 要求）尚未补齐（当前代码已人工核查符合无深路径 import 规则）；macOS Keychain / Linux Secret Service 原生 Vault 桥未实现（非 Windows 平台目前用 passphrase 或 file_key）。
+8. **工程规范补充项**：ADR-0044 依赖边界当前由零依赖自研门禁 `scripts/lint-imports.mjs`（含 5 条规则）在 CI 与 `verify-all.mjs` 强制执行，未额外配置 ESLint `no-restricted-imports` 文件。Vault 的 macOS Keychain 与 Linux Secret Service（`/usr/bin/secret-tool`）保护模式均已实现（另有 Windows DPAPI、passphrase、file_key），其中 Linux `secret-tool` 真桌面会话端到端尚需在带桌面环境的 Linux 机器上现场复验。
 
 ---
 
@@ -383,16 +380,16 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 按优先级与依赖关系分三档推进（对应 `PLAN.md` 第十五部分 Phase 5~8 的剩余工作）：
 
 ### P0 — 安全闭环与隐私红线补强（优先）
-- 完成 ADR-0013 浏览器扩展宿主（用户显式选择绑定 tab、域名白名单、Cookie/会话只在本地浏览器内使用，或独立 Profile 加密存储）。
+- 补齐 ADR-0013 Tier-1 MV3 浏览器扩展选 tab 宿主（独立 Profile 宿主 Tier-2 已实现）。
 - 接入 OS 级子进程资源与权限硬隔离（Windows Job Object 限额、低权限用户/AppContainer 或 Linux cgroup/seccomp 选项），把当前“进程隔离 + RPC 白名单”升级为 OS 强制边界。
-- 完成能力令牌跨跳单调衰减链（子 ⊆ 父密码学证明）与跨机撤销列表实时 gossip 补齐。
+- 能力令牌跨跳单调衰减链与签发者签名的跨机撤销 gossip 已实现（T-14）；后续可做非 HTTP 通道（L2 `h2s://`）上的 gossip 多跳泛洪与更大规模对端压力测试。
 - 落地 ESLint `no-restricted-imports` 与 CI 静态依赖边界门禁，消除 ADR 审计中的 2 个已知启发式 WARN。
 
 ### P1 — 场景真实闭环与多端原生能力
 - 提供 `U-01`~`U-04` 外部参数后实现树洞、课表、讲座、作业平台与真实邮箱 OAuth/IMAP 的专用 Connector 与端到端验收；明确 `U-06` 隐私偏好开关界面。
 - Android 原生补齐：在用户确认的 `MainActivity` 版本中接入前台保活服务自启、WebView 文件选择（`WebChromeClient.onShowFileChooser`）与麦克风运行时权限；实现 `NotificationListenerService` 通知监听桥与 Termux 受控拉起。
 - HarmonyOS 在 DevEco 模拟器/真机完成签名安装、SAS 配对、聊天/语音/审批闭环测试。
-- 实现 DataCore blob 流式分块同步与断点续传、SSE 跨 `attemptId` 无缝续流、MCP Streamable HTTP + OAuth 2.1 官方 SDK 接入。
+- 推进 WASAPI 双路原生采集后端接入 S06、ADR-0013 MV3 扩展选 tab 通道、真实桌面 Linux `secret-tool` 现场复验与 Vault-backed OAuth token 存储。
 
 ### P2 — 生态开放、能源精算与自我演进常态化
 - 建设 Tier-W WASM 能力沙箱（Host Function 白名单代理）后再开放不可信第三方插件市场；完善 `.pigpkg` SBOM 与社区 Registry 信任链。

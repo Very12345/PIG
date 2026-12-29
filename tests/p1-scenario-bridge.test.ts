@@ -424,6 +424,19 @@ describe('ScenarioBridgeEngine：核心场景端到端真实 Workflow 桥接', (
       expect(r.bridgeMode).toBe('bridged_with_sandbox_fixture');
     }
   }, 120_000);
+
+  it('场景 6 低电注入（lowBattery=true）：录音转写继续，摘要 LLM 步骤 0 次调用并如实 partial 降级', async () => {
+    const wavPath = ensureSampleWavFixture();
+    const r = await sb.executeBridge(6, { wavPath, lowBattery: true }, { autoEnsurePlugins: true });
+    executedRunIds.push(r.runId);
+    expect(r.status).toBe('partial');
+    expectBridgeModeConsistent(r);
+    expect(r.steps.length).toBe(3);
+    expect(r.steps[0]?.status).toBe('succeeded');
+    expect(r.steps[1]?.status).toBe('partial');
+    expect(r.steps[1]?.capabilityId).toBe('internal:summary-paused-low-battery');
+    expect(r.steps[1]?.mockOrFixture).toBe(true);
+  }, 120_000);
 });
 
 describe('ScenarioBridgeEngine：其余场景全覆盖、审批暂停与持久化追溯', () => {

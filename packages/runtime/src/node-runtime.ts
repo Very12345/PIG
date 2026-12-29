@@ -1,4 +1,4 @@
-import { H2RpcServer } from '@pig/protocol';
+import { H2RpcServer, H2RpcClient } from '@pig/protocol';
 /**
  * NodeRuntime — PIG 节点核心总装配。
  * 将 Policy / Vault / Events / Memory / Data / Context / Provider / Energy / Calc /
@@ -35,6 +35,9 @@ import { resolveUnitEntryUrl, SubprocessUnitHost } from './unit-host.js';
 import { ModelStore } from './model-store.js';
 import { PackageManager } from './package-manager.js';
 import { ExternalAgentBridge } from './external-agent/bridge.js';
+import { TtsRegistry, createWindowsSapiTtsProvider, synthesizeViaProvider } from './tts.js';
+import type { TtsProvider, TtsSynthesisResult } from './tts.js';
+import { revokeTokenAndGossipOnRuntime } from './revocation-gossip-sync.js';
 import { DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './external-agent/acp-stdio.js';
 import { deriveNodeTlsCertificate, verifyNodeCertMatchesIdentity } from './node-tls-identity.js';
 import type { NodeTlsCertificate } from './node-tls-identity.js';
@@ -395,6 +398,7 @@ export class NodeRuntime {
   readonly workflow: WorkflowEngine;
   readonly agent: AgentCore;
   readonly externalAgents: ExternalAgentBridge;
+  readonly ttsRegistry = new TtsRegistry(500);
   readonly routine: RoutineCore;
   readonly display: DisplayCore;
   readonly connector: ConnectorManager;
@@ -443,6 +447,9 @@ export class NodeRuntime {
 
   httpServer?: RuntimeHttpServer;
   private l2RpcServer?: H2RpcServer;
+  private l2RpcTlsActive = false;
+  readonly peerL2Endpoints = new Map<string, { endpoint: string; updatedAt: number }>();
+  private readonly peerL2SyncedCaps = new Map<string, Set<string>>();
   private readonly identityPublicKeyPem: string;
   private readonly identityPrivateKeyPem: string;
   private nodeTlsCert?: NodeTlsCertificate;
@@ -546,6 +553,7 @@ export class NodeRuntime {
     });
     (this.gateway as any).resolveL2TlsOptions = (endpointUrl: string, targetNodeId?: string) =>
       this.resolvePinnedL2TlsOptions(endpointUrl, targetNodeId);
+    (this.gateway as any).resolveL2EndpointForNode = (nodeId: string) => this.peerL2Endpoints.get(nodeId)?.endpoint;
 
     // 本地已下载模型自动发现：优先 data/models/<key>，其次工作区缓存 .poc-cache/models/<key>，并建立 junction 让 ModelStore 可识别
     const repoRoot = path.resolve(this.dataDir, '..');
@@ -1146,48 +1154,72 @@ export class NodeRuntime {
 
 
 
-  /** Windows 本地 SAPI 语音合成输出 WAV 字节（供统一语音插件 TTS 服务与多平台客户端返回音频使用）。 */
-  synthesizeTtsWav(text: string, voiceRegex = 'Chinese|Huihui|Yaoyao|zh-CN'): Promise<{ audioBase64: string | null; format: 'wav'; engine?: string; ttsUnavailable?: boolean; reason?: string }> {
-    const clean = String(text || '').replace(/[*#`~>\[\]]/g, '').trim().slice(0, 600);
-    if (!clean || process.platform !== 'win32') return Promise.resolve({ audioBase64: null, format: 'wav', ttsUnavailable: true, reason: 'non_windows_or_empty' });
-    const dir = path.join(this.dataDir, 'voice', 'tts');
-    fs.mkdirSync(dir, { recursive: true });
-    const outFile = path.join(dir, `tts_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.wav`);
-    const esc = clean.replace(/'/g, "''");
-    const rxEsc = String(voiceRegex || 'Chinese|Huihui').replace(/'/g, '');
-    const ps = [
-      '$ErrorActionPreference = "Stop"',
-      '$v = New-Object -ComObject SAPI.SpVoice',
-      `$rx = '${rxEsc}'`,
-      '$vs = $v.GetVoices()',
-      'foreach ($vo in $vs) { if ($vo.GetDescription() -match $rx) { $v.Voice = $vo; break } }',
-      `$s = New-Object -ComObject SAPI.SpFileStream`,
-      `$s.Open('${outFile}', 3, $false)`,
-      '$v.AudioOutputStream = $s',
-      `$null = $v.Speak('${esc}')`,
-      '$s.Close()',
-    ].join('; ');
-    return new Promise((resolve) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stderr = '';
-      child.stderr?.on('data', (d) => { stderr += String(d); });
-      const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 30_000);
-      const finish = (code: number | null) => {
-        clearTimeout(timer);
-        try {
-          if (code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 44) {
-            const b64 = fs.readFileSync(outFile).toString('base64');
-            fs.rmSync(outFile, { force: true });
-            resolve({ audioBase64: b64, format: 'wav', engine: 'sapi' });
-            return;
-          }
-        } catch { /* ignore */ }
-        try { fs.rmSync(outFile, { force: true }); } catch { /* ignore */ }
-        resolve({ audioBase64: null, format: 'wav', ttsUnavailable: true, reason: (stderr || `sapi_exit_${code}`).slice(0, 160) });
-      };
-      child.once('error', () => finish(null));
-      child.once('exit', (code) => finish(code));
-    });
+  /** Register a cross-platform TTS provider (or modelRef shared model backend). Registered providers take priority over built-in SAPI. */
+  registerTtsProvider(provider: TtsProvider, opts?: { makeDefault?: boolean }): void {
+    this.ttsRegistry.register(provider, opts);
+  }
+
+  unregisterTtsProvider(id: string): void {
+    this.ttsRegistry.unregister(id);
+  }
+
+  listTtsProviders(): Array<{ id: string; isDefault: boolean }> {
+    return this.ttsRegistry.list();
+  }
+
+  /** Bind a TTS provider backed by a shared model reference resolved via loader (e.g. models.get). */
+  registerModelTtsProvider(opts: {
+    modelRef: string;
+    providerId?: string;
+    makeDefault?: boolean;
+    loader?: (modelRef: string) => Promise<any>;
+  }): void {
+    const loadModel = opts.loader ?? (async (ref: string) => (this.pluginEcosystem as any)?.models?.get?.(ref));
+    const id = opts.providerId || `model-tts:${opts.modelRef}`;
+    this.ttsRegistry.register({
+      id,
+      synthesize: async (text, synthOpts) => {
+        if (!loadModel) return { audioBase64: null, format: 'wav', ttsUnavailable: true, reason: 'model_loader_unavailable' };
+        const model = await loadModel(opts.modelRef);
+        if (!model || typeof model.synthesize !== 'function') {
+          return { audioBase64: null, format: 'wav', ttsUnavailable: true, reason: `model_${opts.modelRef}_has_no_synthesize` };
+        }
+        const out = await model.synthesize(text, synthOpts);
+        return { audioBase64: out?.audioBase64 ?? null, format: 'wav', engine: out?.engine || id, ...(out?.ttsUnavailable ? { ttsUnavailable: true, reason: out.reason } : {}) };
+      },
+    }, { makeDefault: opts.makeDefault });
+  }
+
+  /** TTS synthesis: explicit registered TtsProviders first (chunked, no silent truncation); fallback to Windows SAPI (also chunked) or honest ttsUnavailable. */
+  synthesizeTtsWav(text: string, voiceRegex = 'Chinese|Huihui|Yaoyao|zh-CN'): Promise<TtsSynthesisResult> {
+    const clean = String(text || '').replace(/[*#`~>\[\]]/g, '').trim();
+    if (!clean) return Promise.resolve({ audioBase64: null, format: 'wav', ttsUnavailable: true, reason: 'non_windows_or_empty' });
+    if (this.ttsRegistry.hasProvider()) {
+      return this.ttsRegistry.synthesize(clean, { voiceRegex });
+    }
+    if (process.platform === 'win32') {
+      return synthesizeViaProvider(createWindowsSapiTtsProvider(this.dataDir), clean, voiceRegex, 500);
+    }
+    return Promise.resolve({ audioBase64: null, format: 'wav', ttsUnavailable: true, reason: 'non_windows_or_empty' });
+  }
+
+  /** T-14: locally revoke a token with issuer Ed25519 signature and gossip to SAS-trusted peers (bidirectional anti-entropy). */
+  async revokeTokenAndGossip(input: {
+    token?: import('@pig/policy').CapabilityToken;
+    tokenFingerprint?: string;
+    tokenIssuerPubKey?: string;
+    subjectFingerprints?: string[];
+    reason?: string;
+    targetNodeIds?: string[];
+    broadcast?: boolean;
+  }): Promise<{
+    records: import('@pig/policy').SignedRevocationRecord[];
+    broadcastAllowed: boolean;
+    reason?: string;
+    localRevoke: Record<string, unknown>;
+    delivered: Array<{ nodeId: string; endpoint: string; ok: boolean; status?: number; peerAccepted?: number; error?: string }>;
+  }> {
+    return revokeTokenAndGossipOnRuntime(this, input);
   }
 
   registerCapability(
@@ -1339,6 +1371,10 @@ export class NodeRuntime {
     this.registerCapability({ capabilityId: 'search.query', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 15_000, handler: (input: any) => this.search.search(input || {}) });
     this.registerCapability({ capabilityId: 'analysis.decompose', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 30_000, handler: (input: any) => this.analysis.decomposeTask(input || { text: '' }) });
     this.registerCapability({ capabilityId: 'agent.delegate', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 120_000, handler: (input: any) => (this.agent as any).delegate(input || {}) });
+    this.registerCapability({
+      capabilityId: 'agent.delegate_batch', riskClass: 'local_write', deliveryClass: 'official_core', timeoutMs: 180_000,
+      handler: (input: any) => (this.agent as any).delegateBatch(input || {}),
+    });
     this.registerCapability({
       capabilityId: 'agent.external.list', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 15_000,
       handler: async () => this.externalAgents.listAgents(),
@@ -1750,6 +1786,13 @@ export class NodeRuntime {
     if (httpPort !== undefined) {
       await this.startHttpServer(httpPort, '127.0.0.1');
     }
+    // Optional opt-in L2 auto-start (config.l2Rpc.enabled): default stays unchanged (no extra port unless requested).
+    const l2Cfg = this.config.l2Rpc && typeof this.config.l2Rpc === 'object' ? this.config.l2Rpc as Record<string, any> : undefined;
+    if (l2Cfg?.enabled && !this.l2RpcServer) {
+      const l2Port = Number.isInteger(l2Cfg.port) && Number(l2Cfg.port) >= 0 ? Number(l2Cfg.port) : 0;
+      const l2Host = typeof l2Cfg.host === 'string' && l2Cfg.host.trim() ? l2Cfg.host.trim() : '0.0.0.0';
+      try { await this.startL2RpcServer(l2Port, l2Host); } catch (err) { this.logger.warn?.({ err: String((err as Error)?.message ?? err) }, 'l2Rpc auto-start skipped'); }
+    }
     await this.ensureLanDiscovery();
 
     // Tailscale 地址簿非阻塞合并一次（仅在已安装 Tailscale 时 spawn）
@@ -1857,6 +1900,7 @@ export class NodeRuntime {
             ? { type: 'node', id: ctx.authenticatedNodeId, principalType: 'node', principalId: ctx.authenticatedNodeId }
             : payload?.caller;
           if (method === 'health') return { ok: true, nodeId: this.nodeId, l2: useTls ? 'http2-tls' : 'http2-h2c' };
+          if (method === 'capabilities.list') return this.capabilities.list({ nodeId: this.nodeId });
           if (method === 'capability.invoke') {
             const capId = String(payload?.capabilityId || '');
             return this.gateway.invoke(capId, payload?.input ?? {}, {
@@ -1893,7 +1937,84 @@ export class NodeRuntime {
     const info = await this.l2RpcServer.start();
     const l2Url = useTls ? info.url.replace(/^https:/i, 'h2s:') : info.url.replace(/^http:/i, 'h2:');
     this.l2RpcUrl = l2Url;
+    this.l2RpcTlsActive = useTls;
     return { host: info.host, port: info.port, url: info.url, l2Url, tls: useTls };
+  }
+
+  /** Compute the L2 endpoint URL that a peer connecting to localAddress can reach (never advertises 0.0.0.0). */
+  getL2AdvertiseEndpoint(localAddress?: string): string | undefined {
+    if (!this.l2RpcUrl) return undefined;
+    try {
+      const httpUrl = new URL(this.l2RpcUrl.replace(/^h2s:/i, 'https:').replace(/^h2:/i, 'http:'));
+      const port = httpUrl.port || (this.l2RpcTlsActive ? '443' : '80');
+      const scheme = this.l2RpcTlsActive ? 'h2s://' : 'h2://';
+      let host = String(localAddress || '').replace(/^::ffff:/i, '').trim();
+      if (!host || host === '0.0.0.0' || host === '::') {
+        const fallback = httpUrl.hostname;
+        if (fallback && fallback !== '0.0.0.0' && fallback !== '::') host = fallback;
+      }
+      if (!host || host === '0.0.0.0' || host === '::') {
+        const nets = os.networkInterfaces();
+        outer: for (const list of Object.values(nets)) {
+          for (const n of list || []) {
+            if (n.family === 'IPv4' && !n.internal) { host = n.address; break outer; }
+          }
+        }
+      }
+      if (!host || host === '0.0.0.0') return undefined;
+      const hostFormatted = host.includes(':') ? `[${host}]` : host;
+      return `${scheme}${hostFormatted}:${port}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Fetch a peer's capabilities over signed L2 RPC (supports h2s:// TLS with SAS identity pinning). */
+  async fetchPeerCapabilitiesOverL2(l2Endpoint: string, peerNodeId: string): Promise<Array<Record<string, any>> | null> {
+    const origin = String(l2Endpoint).trim().replace(/\/+$/, '').replace(/^h2s:/i, 'https:').replace(/^h2:/i, 'http:');
+    const tlsOpts = origin.startsWith('https:') ? await this.resolvePinnedL2TlsOptions(origin, peerNodeId) : undefined;
+    const client = new H2RpcClient(origin, {
+      nodeId: this.nodeId,
+      timeoutMs: 10_000,
+      ...(tlsOpts ? { tls: tlsOpts } : {}),
+      getAuthHeaders: (method: string, path: string, bodyObj?: unknown) =>
+        signRequestHeaders(this.remote, new URL(`${origin}${path}`).pathname, bodyObj, { method }) as unknown as Record<string, string>,
+    });
+    try {
+      const res = await client.rpc<Array<Record<string, any>>>('capabilities.list', {}, { timeoutMs: 10_000 } as any);
+      return Array.isArray(res) ? res : null;
+    } finally {
+      try { client.close(); } catch { /* ignore */ }
+    }
+  }
+
+  /** Record an authenticated peer's L2 endpoint and mirror its advertised capabilities under that peer's nodeId. */
+  registerPeerL2Endpoint(peerNodeId: string, l2Endpoint: string, remoteCaps?: Array<Record<string, any>>): void {
+    if (!peerNodeId || peerNodeId === this.nodeId || !/^h2s?:\/\//i.test(String(l2Endpoint || ''))) return;
+    this.peerL2Endpoints.set(peerNodeId, { endpoint: String(l2Endpoint).replace(/\/+$/, ''), updatedAt: Date.now() });
+    if (!Array.isArray(remoteCaps)) return;
+
+    const nextIds = new Set<string>();
+    for (const d of remoteCaps) {
+      if (!d || typeof d.capabilityId !== 'string' || !d.capabilityId) continue;
+      nextIds.add(d.capabilityId);
+      // Register by (capabilityId, peerNodeId) so local records under localNodeId are never overwritten.
+      const { handler: _h, unitHost: _u, ...rest } = d;
+      (this.capabilities as any).register({
+        ...rest,
+        capabilityId: d.capabilityId,
+        nodeId: peerNodeId,
+        endpointUrl: String(l2Endpoint).replace(/\/+$/, ''),
+        endpointType: 'l2',
+      });
+    }
+    const prevIds = this.peerL2SyncedCaps.get(peerNodeId) || new Set<string>();
+    for (const oldId of prevIds) {
+      if (!nextIds.has(oldId)) {
+        try { (this.capabilities as any).unregister(oldId, peerNodeId); } catch { /* already absent */ }
+      }
+    }
+    this.peerL2SyncedCaps.set(peerNodeId, nextIds);
   }
 
   stop(): Promise<void> {

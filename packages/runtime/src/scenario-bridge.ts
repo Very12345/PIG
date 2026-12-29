@@ -2712,8 +2712,14 @@ export class ScenarioBridgeEngine {
               const isDefaultSamplePath = Boolean(resolvedWav && resolvedDefaultWav && resolvedWav === resolvedDefaultWav);
               const sampleAudioFixture = isDefaultSamplePath || (!ctx.input.audioPath && !ctx.input.audioBase64 && !ctx.input.filePath && !ctx.input.wavPath);
               const boundaryNote = sampleAudioFixture
-                ? '当前输入为仓库短 TTS 样例音频（sampleAudioFixture=true）：仅验证样例文件转写+纪要链路，未覆盖麦克风+系统回环 10 分钟混合录制与低电录音不中断验收。'
-                : '当前输入为用户指定音频路径/数据转写（非麦克风+系统回环实时采集全程验收）；纪要范围以该音频内容为准。';
+                ? '当前输入为仓库短 TTS 样例音频（sampleAudioFixture=true）：仅验证样例文件转写+纪要链路，未覆盖麦克风+系统回环 10 分钟混合录制与低电录音不中断验收。实时双路 30s 分段/低电保录音状态机见 audio-capture.ts（DualChannelCaptureSession）。'
+                : '当前输入为用户指定音频路径/数据转写（非麦克风+系统回环实时采集全程验收）；纪要范围以该音频内容为准。双路 30s 分段/低电状态机由 DualChannelCaptureSession 提供。';
+              const captureEvidence = ctx.input.captureEvidence && typeof ctx.input.captureEvidence === 'object'
+                ? ctx.input.captureEvidence as Record<string, unknown>
+                : undefined;
+              const captureSimulated = captureEvidence
+                ? (captureEvidence.captureMode === 'simulated' || captureEvidence.captureMode === 'missing_external' || captureEvidence.simulated === true)
+                : false;
 
               const bound = this.stepCap(ctx.plan, 'audio_transcribe', 'speech.transcribe_file');
               const tryOrder = [bound, 'speech.transcribe_file', 'speech.transcribe', 'ai.pig.asr.transcribe'].filter((x, i, arr) => Boolean(x) && arr.indexOf(x) === i) as string[];
@@ -2740,11 +2746,18 @@ export class ScenarioBridgeEngine {
                           pluginObjectRef: raw?.objectRef || null,
                           sampleAudioFixture,
                           boundaryNote,
+                          lowBattery: ctx.input.lowBattery === true,
+                          ...(captureEvidence ? {
+                            captureMode: captureEvidence.captureMode,
+                            captureSimulated,
+                            captureMatrixReadyEligible: captureEvidence.matrixReadyEligible === true && !captureSimulated,
+                            ...(captureEvidence.missingExternal ? { missingExternal: captureEvidence.missingExternal } : {}),
+                          } : {}),
                         },
                         capabilityId: capId,
                         pluginId: recPluginId(this.runtime, capId),
-                        mockOrFixture: sampleAudioFixture || Boolean(raw?.isMock || raw?.mock || raw?.sourceMode === 'mock_fixture' || raw?.sourceMode === 'local_fixture'),
-                        mockLabels: sampleAudioFixture ? ['sample-audio-tts-fixture'] : [],
+                        mockOrFixture: sampleAudioFixture || captureSimulated || Boolean(raw?.isMock || raw?.mock || raw?.sourceMode === 'mock_fixture' || raw?.sourceMode === 'local_fixture'),
+                        mockLabels: sampleAudioFixture ? ['sample-audio-tts-fixture'] : (captureSimulated ? ['simulated-or-missing-audio-capture'] : []),
                       };
                 } catch (err: any) {
                   const info = extractErrorInfo(err);
@@ -2772,6 +2785,29 @@ export class ScenarioBridgeEngine {
             run: async (ctx) => {
               const prev = ctx.outputs.transcribe_audio ?? {};
               const transcript = String(prev.transcript || prev.text || '');
+              if (ctx.input.lowBattery === true || prev.lowBattery === true) {
+                const localPoints = transcript.split(/[。；\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 4);
+                return {
+                  value: {
+                    summaryText: `【低电量保录音模式：摘要 LLM 已暂停，本地规则要点】${localPoints.join('；') || '（转写为空）'}`,
+                    llmUsed: false,
+                    llmCallCount: 0,
+                    summaryPaused: true,
+                    lowBattery: true,
+                    transcriptLength: transcript.length,
+                    sampleAudioFixture: Boolean(prev.sampleAudioFixture),
+                    boundaryNote: prev.boundaryNote,
+                    note: '低电量保护生效：录音分段与落盘继续进行，LLM 摘要步骤 0 次调用，恢复电量后可对补转写文本重跑摘要。',
+                  },
+                  capabilityId: 'internal:summary-paused-low-battery',
+                  providerType: 'core_internal',
+                  deliveryClass: 'official_core',
+                  status: 'partial',
+                  error: '低电量保护：摘要 LLM 步骤已暂停（保录音不中断）',
+                  mockOrFixture: true,
+                  mockLabels: ['summary-paused-low-battery-keep-recording'],
+                };
+              }
               try {
                 const r = await this.tryLlm(ctx, `请将以下会议逐字稿整理为：1) 核心要点 2) 决策 3) 行动项（含负责人/截止候选）。逐字稿：\n${transcript}`, { system: '你是会议纪要助手，严格依据转写文本，不虚构参会人或数字。', maxTokens: 700, defaultOwnedOnly: true });
                 return {
@@ -2852,10 +2888,10 @@ export class ScenarioBridgeEngine {
                 capabilityId: 'internal:data.createObject',
                 providerType: 'core_internal',
                 deliveryClass: 'official_core',
-                mockOrFixture: usedMock || Boolean(tPrev.sampleAudioFixture),
-                mockLabels: tPrev.sampleAudioFixture ? ['archived-meeting-note-from-sample-audio-fixture'] : (usedMock ? ['archived-meeting-note-derived-from-mock-asr'] : []),
+                mockOrFixture: usedMock || Boolean(tPrev.sampleAudioFixture) || sPrev.mockOrFixture === true,
+                mockLabels: tPrev.sampleAudioFixture ? ['archived-meeting-note-from-sample-audio-fixture'] : (usedMock ? ['archived-meeting-note-derived-from-mock-asr'] : (sPrev.summaryPaused ? ['summary-paused-low-battery-archive'] : [])),
                 status: sPrev.status === 'partial' || sPrev.llmUsed === false ? 'partial' : 'succeeded',
-                ...(sPrev.llmUsed === false ? { error: 'LLM 摘要不可用，仅归档转写稿与本地规则要点' } : {}),
+                ...(sPrev.summaryPaused ? { summaryPaused: true, error: '低电量保录音：LLM 摘要暂停（0 次调用），已归档转写稿与本地规则要点' } : (sPrev.llmUsed === false ? { error: 'LLM 摘要不可用，仅归档转写稿与本地规则要点' } : {})),
               };
             },
           },

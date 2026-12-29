@@ -41,6 +41,8 @@ export interface AgentCoreOptions {
   maxDepth?: number;
   maxChildTurns?: number;
   maxChildTokens?: number;
+  /** Upper bound for concurrent child delegations executed via delegateBatch (default 4, max 32). */
+  maxConcurrentChildren?: number;
   maxToolCalls?: number;
   defaultTools?: string[];
   listAvailableTools?: () => string[] | Array<{ capabilityId: string; riskClass?: string; readOnly?: boolean }>;
@@ -135,6 +137,21 @@ export interface DelegateTaskInput {
   tokenBudget?: number;
   caller?: any;
   signal?: AbortSignal;
+}
+
+export interface DelegateBatchInput {
+  tasks: DelegateTaskInput[];
+  maxConcurrency?: number;
+  signal?: AbortSignal;
+}
+
+export interface DelegateBatchResult {
+  status: 'succeeded' | 'partial' | 'failed';
+  results: Array<Record<string, any>>;
+  total: number;
+  rejectedCount: number;
+  failedCount: number;
+  totalTokensUsed: number;
 }
 
 const BUILTIN_ROLES: Array<Omit<AgentRole, 'createdAt'>> = [
@@ -263,6 +280,7 @@ export class AgentCore {
   private readonly maxDepth: number;
   private readonly maxChildTurns: number;
   private readonly maxChildTokens: number;
+  private readonly maxConcurrentChildren: number;
   private readonly maxToolCalls?: number;
   private readonly defaultTools?: string[];
   private readonly listAvailableTools?: AgentCoreOptions['listAvailableTools'];
@@ -282,6 +300,7 @@ export class AgentCore {
     this.maxDepth = opts.maxDepth ?? 2;
     this.maxChildTurns = opts.maxChildTurns ?? 6;
     this.maxChildTokens = opts.maxChildTokens ?? 32_000;
+    this.maxConcurrentChildren = Math.max(1, Math.min(32, Math.floor(opts.maxConcurrentChildren ?? 4)));
     this.maxToolCalls = opts.maxToolCalls;
     this.defaultTools = opts.defaultTools;
     this.listAvailableTools = opts.listAvailableTools;
@@ -391,6 +410,11 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
         version: 6104,
         name: 'agent_sessions_taint_sources',
         sql: `ALTER TABLE agent_sessions ADD COLUMN taint_sources_json TEXT NOT NULL DEFAULT '[]';`,
+      },
+      {
+        version: 6105,
+        name: 'agent_sessions_token_reserved',
+        sql: `ALTER TABLE agent_sessions ADD COLUMN token_reserved INTEGER NOT NULL DEFAULT 0;`,
       },
     ]);
     this.registerBuiltinRoles();
@@ -787,11 +811,7 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
     }
 
     const maxTurns = input.maxTurns ?? role.maxTurns ?? this.maxChildTurns;
-    let tokenBudget = input.tokenBudget ?? this.maxChildTokens;
-    if (parentRow && parentRow.token_budget !== null && parentRow.token_budget !== undefined) {
-      const remaining = Number(parentRow.token_budget) - Number(parentRow.tokens_used ?? 0);
-      tokenBudget = Math.max(1, Math.min(tokenBudget, remaining));
-    }
+    const tokenBudget = input.tokenBudget ?? this.maxChildTokens;
     // Caller identity comes ONLY from authenticated execution context (opts/internal channel) or parent inheritance,
     // never from untrusted input.caller.
     const callerForChild =
@@ -827,6 +847,59 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
         childSessionId,
       );
 
+    // Atomic budget pre-allocation on the parent session: concurrent delegates cannot each claim the full remaining budget.
+    let reservedParentBudget: number | null = null;
+    let effectiveTokenBudget = tokenBudget;
+    if (parentRow && parentRow.token_budget !== null && parentRow.token_budget !== undefined) {
+      const reservation = this.db.tx((): { ok: boolean; granted: number; remaining: number } => {
+        const p = this.db.raw
+          .prepare('SELECT token_budget, tokens_used, COALESCE(token_reserved, 0) AS token_reserved FROM agent_sessions WHERE session_id = ?')
+          .get(String(parentRow.session_id)) as { token_budget: number | null; tokens_used: number; token_reserved: number } | undefined;
+        if (!p || p.token_budget === null || p.token_budget === undefined) return { ok: true, granted: tokenBudget, remaining: tokenBudget };
+        const remaining = Number(p.token_budget) - Number(p.tokens_used ?? 0) - Number(p.token_reserved ?? 0);
+        if (remaining <= 0) return { ok: false, granted: 0, remaining: 0 };
+        const granted = Math.max(1, Math.min(tokenBudget, remaining));
+        this.db.raw
+          .prepare('UPDATE agent_sessions SET token_reserved = COALESCE(token_reserved, 0) + ?, updated_at = ? WHERE session_id = ?')
+          .run(granted, new Date().toISOString(), String(parentRow.session_id));
+        return { ok: true, granted, remaining };
+      });
+      if (!reservation.ok) {
+        this.db.raw.prepare('DELETE FROM agent_sessions WHERE session_id = ?').run(childSessionId);
+        const rejectedAt = new Date().toISOString();
+        this.db.raw
+          .prepare(
+            `INSERT INTO agent_delegations (id, parent_session, child_session, role_id, goal, depth, status, result_json, created_at, finished_at)
+             VALUES (?, ?, NULL, ?, ?, ?, 'rejected_token_budget', ?, ?, ?)`,
+          )
+          .run(
+            delegationId,
+            input.parentSessionId!,
+            roleId,
+            goal,
+            depth,
+            safeJson({ status: 'rejected_token_budget', computedDepth: depth, reason: 'parent token budget exhausted' }),
+            now,
+            rejectedAt,
+          );
+        this.publishEvent('ai.pig.agent.delegation.rejected', String(parentRow.session_id), {
+          delegationId, status: 'rejected_token_budget', roleId, depth, reason: 'parent token budget exhausted',
+        });
+        return {
+          status: 'rejected_token_budget',
+          answer: `子 Agent 委派被拒绝：父会话 token 预算已用尽（含在途委派预扣）`,
+          delegationId,
+          depth,
+          tokensUsed: 0,
+        };
+      }
+      reservedParentBudget = reservation.granted;
+      effectiveTokenBudget = reservation.granted;
+      this.db.raw
+        .prepare('UPDATE agent_sessions SET token_budget = ?, updated_at = ? WHERE session_id = ?')
+        .run(effectiveTokenBudget, new Date().toISOString(), childSessionId);
+    }
+
     this.db.raw
       .prepare(
         `INSERT INTO agent_delegations (id, parent_session, child_session, role_id, goal, depth, status, result_json, created_at)
@@ -861,11 +934,19 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
     } finally {
       try {
         childTokensUsed = Number(this.getRow(childSessionId).tokens_used ?? 0);
-        if (parentRow && childTokensUsed > 0) {
-          // Roll child token consumption up into parent session tokens_used so parent token_budget bounds the whole tree.
-          this.db.raw
-            .prepare('UPDATE agent_sessions SET tokens_used = tokens_used + ?, updated_at = ? WHERE session_id = ?')
-            .run(childTokensUsed, new Date().toISOString(), String(parentRow.session_id));
+        if (parentRow) {
+          // Atomic settlement: release reservation (for parent budgeted sessions) and roll child tokens_used into parent.
+          this.db.tx(() => {
+            this.db.raw
+              .prepare(
+                `UPDATE agent_sessions
+                 SET token_reserved = CASE WHEN COALESCE(token_reserved, 0) - ? < 0 THEN 0 ELSE COALESCE(token_reserved, 0) - ? END,
+                     tokens_used = COALESCE(tokens_used, 0) + ?,
+                     updated_at = ?
+                 WHERE session_id = ?`,
+              )
+              .run(reservedParentBudget ?? 0, reservedParentBudget ?? 0, childTokensUsed, new Date().toISOString(), String(parentRow.session_id));
+          });
         }
       } catch {
         // best-effort accounting on closed DB
@@ -899,6 +980,46 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
       toolCalls: Number(childResult.toolCalls ?? 0),
       tokensUsed: childTokensUsed,
     };
+  }
+
+  /** Execute independent child delegations with a bounded concurrency pool; budget reservations are atomic per child. */
+  async delegateBatch(input: DelegateBatchInput, internalOpts?: { internal?: boolean; caller?: any }): Promise<DelegateBatchResult> {
+    const tasks = Array.isArray(input?.tasks) ? input.tasks : [];
+    if (tasks.length === 0) {
+      return { status: 'succeeded', results: [], total: 0, rejectedCount: 0, failedCount: 0, totalTokensUsed: 0 };
+    }
+    const concurrency = Math.max(
+      1,
+      Math.min(32, Math.floor(input.maxConcurrency ?? this.maxConcurrentChildren)),
+    );
+    const results: Array<Record<string, any>> = new Array(tasks.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+      for (;;) {
+        const idx = cursor++;
+        if (idx >= tasks.length) return;
+        const t = tasks[idx]!;
+        results[idx] = await this.delegate(
+          { ...t, ...(t.signal || !input.signal ? {} : { signal: input.signal }) },
+          { internal: internalOpts?.internal === true, caller: internalOpts?.caller },
+        );
+      }
+    });
+    await Promise.all(workers);
+
+    let rejectedCount = 0;
+    let failedCount = 0;
+    let totalTokensUsed = 0;
+    for (const r of results) {
+      const st = String(r?.status ?? 'failed');
+      if (st.startsWith('rejected')) rejectedCount++;
+      else if (st !== 'succeeded') failedCount++;
+      totalTokensUsed += Number(r?.tokensUsed ?? 0) || 0;
+    }
+    const status: DelegateBatchResult['status'] = rejectedCount === 0 && failedCount === 0
+      ? 'succeeded'
+      : (rejectedCount + failedCount) >= tasks.length ? 'failed' : 'partial';
+    return { status, results, total: tasks.length, rejectedCount, failedCount, totalTokensUsed };
   }
 
   private updateStatus(

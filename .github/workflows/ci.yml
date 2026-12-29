@@ -12,9 +12,13 @@ concurrency:
 
 jobs:
   verify:
-    name: Build, Typecheck, Lint & Core Tests (ubuntu-latest)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Build, Typecheck, Lint & Core Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -40,6 +44,9 @@ jobs:
 
       - name: ADR-0044 import boundary gate
         run: pnpm lint:imports
+
+      - name: Privacy leak gate
+        run: pnpm lint:privacy
 
       - name: ADR compliance audit
         run: node scripts/audit-adr.mjs --json > /dev/null

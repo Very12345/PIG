@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { StreamChunk } from '@pig/contract';
 import type { AgUiEvent, AgUiMapperContext, DisplayHint } from './events.js';
 
@@ -255,6 +256,7 @@ export class AgUiStreamMapper {
   private readonly openMessages = new Set<string>();
   private readonly openToolCalls = new Set<string>();
   private readonly context: AgUiMapperContext;
+  private readonly nativeInterrupt: boolean;
   private lastStatus?: string;
 
   constructor(opts: AgUiMapperContext) {
@@ -266,7 +268,8 @@ export class AgUiStreamMapper {
     }
     this.threadId = opts.threadId;
     this.runId = opts.runId;
-    this.context = { threadId: opts.threadId, runId: opts.runId };
+    this.nativeInterrupt = opts.nativeInterrupt === true;
+    this.context = { threadId: opts.threadId, runId: opts.runId, nativeInterrupt: this.nativeInterrupt };
   }
 
   /** 最近一次映射出的任务业务状态（如 paused_input_required / cancelled / succeeded）。 */
@@ -320,6 +323,7 @@ export class AgUiStreamMapper {
 
   mapChunk(chunk: StreamChunkLike): AgUiEvent[] {
     if (!chunk || typeof chunk.type !== 'string') return [];
+    if (this.finished) return [];
     const p = asRecord(chunk.payload);
 
     switch (chunk.type) {
@@ -423,6 +427,11 @@ export class AgUiStreamMapper {
 
       case 'progress': {
         const st = extractStatus(chunk);
+        if (this.nativeInterrupt && st && ['paused_input_required', 'paused_auth_required', 'uncertain', 'paused_checkpoint'].includes(st)) {
+          this.lastStatus = st;
+          this.finished = true;
+          return [...this.closeAllToolCalls(), ...this.closeAllMessages(), pigInterruptToAgUiRunFinished(this.threadId, this.runId, chunk.payload, st)];
+        }
         if (st && ['paused_input_required', 'paused_auth_required', 'uncertain', 'paused_checkpoint'].includes(st)) {
           return [...this.closeAllMessages(), mapTaskStatus(chunk, this.context, st)];
         }
@@ -445,14 +454,23 @@ export class AgUiStreamMapper {
       case 'state_delta':
         return [{ type: 'STATE_DELTA', delta: p.delta ?? p.patch ?? chunk.payload }];
 
-      case 'interrupt':
+      case 'interrupt': {
         this.lastStatus = extractStatus(chunk) ?? 'paused_input_required';
+        if (this.nativeInterrupt) {
+          this.finished = true;
+          return [...this.closeAllToolCalls(), ...this.closeAllMessages(), pigInterruptToAgUiRunFinished(this.threadId, this.runId, chunk.payload, this.lastStatus)];
+        }
         return [...this.closeAllMessages(), mapInterrupt(chunk)];
+      }
 
       case 'paused_input_required':
       case 'paused_auth_required':
       case 'uncertain': {
         this.lastStatus = chunk.type === 'uncertain' ? 'uncertain' : chunk.type;
+        if (this.nativeInterrupt) {
+          this.finished = true;
+          return [...this.closeAllToolCalls(), ...this.closeAllMessages(), pigInterruptToAgUiRunFinished(this.threadId, this.runId, chunk.payload, this.lastStatus)];
+        }
         return [...this.closeAllMessages(), mapInterrupt(chunk, this.lastStatus)];
       }
 
@@ -518,13 +536,101 @@ export class AgUiStreamMapper {
   }
 }
 
+/** Official AG-UI 1.0 Interrupt record conversion from a PIG interrupt chunk. */
+export function pigInterruptToAgUiInterrupt(payload: unknown, status?: string): Record<string, unknown> {
+  const p = asRecord(payload);
+  const rawId = p.interruptId ?? p.id;
+  const id = typeof rawId === 'string' && rawId ? rawId : `int_${crypto.randomUUID()}`;
+  const reason = typeof p.reason === 'string' && p.reason
+    ? p.reason
+    : status === 'paused_auth_required'
+      ? 'auth_required'
+      : status === 'paused_input_required'
+        ? 'input_required'
+        : 'human_approval';
+  const message = typeof p.message === 'string' ? p.message : undefined;
+  const toolCallId = typeof p.toolCallId === 'string' ? p.toolCallId : undefined;
+  return {
+    id,
+    reason,
+    ...(message ? { message } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
+    metadata: {
+      ...(status ? { pigStatus: status } : {}),
+      ...(p.category !== undefined ? { category: p.category } : {}),
+      pigPayload: payload ?? null,
+    },
+  };
+}
+
+/** Official AG-UI 1.0 RUN_FINISHED event with outcome.type='interrupt'. */
+export function pigInterruptToAgUiRunFinished(
+  threadId: string,
+  runId: string,
+  payload: unknown,
+  status?: string,
+): AgUiEvent {
+  return {
+    type: 'RUN_FINISHED',
+    threadId,
+    runId,
+    outcome: {
+      type: 'interrupt',
+      interrupts: [pigInterruptToAgUiInterrupt(payload, status)],
+    },
+  };
+}
+
+/** Convert official AG-UI 1.0 ResumeEntry[] back to PIG resumeTask parameters. */
+export function agUiResumeEntriesToPig(resume: unknown): Array<{
+  interruptId: string;
+  status: 'resolved' | 'cancelled';
+  input?: Record<string, unknown>;
+  userDecision?: string;
+  metadata?: Record<string, unknown>;
+}> {
+  if (!Array.isArray(resume)) return [];
+  const out: Array<{ interruptId: string; status: 'resolved' | 'cancelled'; input?: Record<string, unknown>; userDecision?: string; metadata?: Record<string, unknown> }> = [];
+  for (const item of resume) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.interruptId !== 'string' || !r.interruptId) continue;
+    const status = r.status === 'cancelled' ? 'cancelled' : 'resolved';
+    const entry: { interruptId: string; status: 'resolved' | 'cancelled'; input?: Record<string, unknown>; userDecision?: string; metadata?: Record<string, unknown> } = {
+      interruptId: r.interruptId,
+      status,
+    };
+    if (r.payload && typeof r.payload === 'object' && !Array.isArray(r.payload)) {
+      entry.input = r.payload as Record<string, unknown>;
+    } else if (r.payload !== undefined) {
+      entry.input = { value: r.payload };
+    }
+    if (status === 'cancelled') entry.userDecision = 'reject';
+    else if (entry.input && typeof entry.input.userDecision === 'string') entry.userDecision = entry.input.userDecision;
+    if (r.metadata && typeof r.metadata === 'object') entry.metadata = r.metadata as Record<string, unknown>;
+    out.push(entry);
+  }
+  return out;
+}
+
 /** Simple AG-UI -> DisplayCore display hint mapping for downstream UI consumption. */
 export function agUiEventToDisplayHint(event: AgUiEvent): DisplayHint {
   switch (event.type) {
     case 'RUN_STARTED':
       return { kind: 'status', status: 'running', label: 'Run started', threadId: event.threadId, runId: event.runId };
-    case 'RUN_FINISHED':
+    case 'RUN_FINISHED': {
+      if (event.outcome?.type === 'interrupt' && Array.isArray(event.outcome.interrupts) && event.outcome.interrupts.length > 0) {
+        const first = event.outcome.interrupts[0] as Record<string, any>;
+        return {
+          kind: 'interrupt',
+          status: (first.metadata as Record<string, unknown> | undefined)?.pigStatus as string | undefined ?? 'paused_input_required',
+          interruptId: first.id,
+          message: first.message,
+          outcome: event.outcome,
+        };
+      }
       return { kind: 'status', status: 'completed', label: 'Run finished', threadId: event.threadId, runId: event.runId };
+    }
     case 'RUN_ERROR': {
       const isCancel = event.code === CANCELLED_CODE || event.status === 'cancelled';
       return {

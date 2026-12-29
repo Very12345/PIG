@@ -68,9 +68,109 @@
     }
   ],
   "paths": {
+    "/.well-known/agent-card.json": {
+      "get": {
+        "summary": "官方 A2A 1.0 AgentCard 发现文档（protocolVersion 1.0）",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/agent.json": {
+      "get": {
+        "summary": "AgentCard 发现文档兼容别名",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/a2a": {
       "post": {
-        "summary": "A2A JSON-RPC 2.0 端点（message/send / tasks/get / tasks/cancel）",
+        "summary": "A2A JSON-RPC 2.0 端点（官方 1.0 SendMessage/GetTask/ListTasks/CancelTask 或 A2A-Version: 1.0；兼容 v0.3 message/send）",
         "tags": [
           "外部协议"
         ],
@@ -225,6 +325,54 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "MCP Streamable HTTP GET SSE 流（Accept: text/event-stream）",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 事件流（含 : ping 15s 心跳；断线重连用 lastSeq 补传）",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -4266,6 +4414,54 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "MCP Streamable HTTP GET SSE 流别名",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 事件流（含 : ping 15s 心跳；断线重连用 lastSeq 补传）",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/memory/extract": {
@@ -6777,6 +6973,160 @@
                 "properties": {
                   "active": {
                     "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/policy/revocations": {
+      "post": {
+        "summary": "本机签发者吊销令牌并跨机 gossip 广播（带 Ed25519 签发者签名）",
+        "tags": [
+          "治理"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "tokenFingerprint": {
+                    "type": "string"
+                  },
+                  "subjectFingerprints": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "tokenIssuerPubKey": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "broadcast": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/policy/revocations/gossip": {
+      "post": {
+        "summary": "SAS 互信节点撤销 gossip 接收端（校验签发者签名/防伪造/幂等落库，响应回带全量摘要双向收敛）",
+        "tags": [
+          "治理"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "records"
+                ],
+                "properties": {
+                  "records": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
                   }
                 }
               }

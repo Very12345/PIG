@@ -51,6 +51,7 @@ export function computeVerifyAllOk(report) {
     && report.build?.code === 0
     && report.typecheck?.code === 0
     && (!report.lintImports || report.lintImports.code === 0)
+    && (!report.lintPrivacy || report.lintPrivacy.code === 0)
     && report.tests?.code === 0
     && (!report.cli || report.cli.initCode === 0);
 }
@@ -69,6 +70,10 @@ if (process.env.PIG_VERIFY_ALL_IMPORT_ONLY !== '1') {
   const lintImports = run(process.execPath, [path.join(root, 'scripts', 'lint-imports.mjs')]);
   report.lintImports = { code: lintImports.code, tail: (lintImports.stdout + lintImports.stderr).trim().slice(-1200) };
   console.log('lint-imports exit:', lintImports.code, report.lintImports.tail.split('\n').slice(-1)[0] || '');
+
+  const lintPrivacy = run(process.execPath, [path.join(root, 'scripts', 'check-privacy-leaks.mjs')]);
+  report.lintPrivacy = { code: lintPrivacy.code, tail: (lintPrivacy.stdout + lintPrivacy.stderr).trim().slice(-1200) };
+  console.log('lint-privacy exit:', lintPrivacy.code);
 
   // 1. Build all workspace packages in dependency order + typecheck
   console.log('=== [1/3] pnpm -r --sort build & typecheck ===');

@@ -359,6 +359,7 @@ export class CapabilityGateway {
   energy?: any;
   signRemoteRequest?: (method: string, url: string, bodyObj: unknown) => Record<string, string>;
   resolveL2TlsOptions?: (endpointUrl: string, targetNodeId?: string) => Promise<Record<string, any> | undefined>;
+  resolveL2EndpointForNode?: (nodeId: string) => string | undefined;
   private readonly activeMap = new Map<string, { capabilityId: string; coreTag: string; startedAt: number; count: number; targetNodeId?: string }>();
   private lastActivityFinishedAt = 0;
   private lastActivityCore: string | null = null;
@@ -623,6 +624,22 @@ export class CapabilityGateway {
         this.activityEnter(capabilityId, opts.targetNodeId);
         try {
           return await this.invokeRemote(record.endpointUrl, capabilityId, input, opts);
+        } finally {
+          this.activityLeave(capabilityId);
+        }
+      }
+    }
+
+    // Explicit remote target with an auto-discovered L2 endpoint but no per-capability remote record:
+    // dispatch to the target node's L2 RPC rather than silently executing on the local node.
+    if (opts.targetNodeId && opts.targetNodeId !== this.localNodeId && (!record || record.nodeId !== opts.targetNodeId)) {
+      const l2Url = this.resolveL2EndpointForNode?.(opts.targetNodeId);
+      if (l2Url) {
+        const remoteTargetRec: CapabilityRecord = { ...(record || { capabilityId }), nodeId: opts.targetNodeId, endpointUrl: l2Url };
+        await this.enforcePolicy(remoteTargetRec, input, opts, { consumePermit: false });
+        this.activityEnter(capabilityId, opts.targetNodeId);
+        try {
+          return await this.invokeRemote(l2Url, capabilityId, input, opts);
         } finally {
           this.activityLeave(capabilityId);
         }

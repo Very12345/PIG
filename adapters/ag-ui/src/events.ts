@@ -1,24 +1,15 @@
-export const AG_UI_EVENT_TYPES = [
-  'RUN_STARTED',
-  'RUN_FINISHED',
-  'RUN_ERROR',
-  'STEP_STARTED',
-  'STEP_FINISHED',
-  'TEXT_MESSAGE_START',
-  'TEXT_MESSAGE_CONTENT',
-  'TEXT_MESSAGE_END',
-  'TOOL_CALL_START',
-  'TOOL_CALL_ARGS',
-  'TOOL_CALL_END',
-  'STATE_SNAPSHOT',
-  'STATE_DELTA',
-  'CUSTOM',
-] as const;
+import { EventType, PROTOCOL_VERSION } from '@ag-ui/core';
 
-export type AgUiEventType = (typeof AG_UI_EVENT_TYPES)[number];
+/** Official AG-UI protocol version pinned by ADR-0018 (@ag-ui/core 1.0.7). */
+export const AG_UI_PROTOCOL_VERSION = String(PROTOCOL_VERSION || '1.0');
+
+/** Full official AG-UI 1.0 event type set, sourced directly from @ag-ui/core EventType. */
+export const AG_UI_EVENT_TYPES: readonly string[] = Object.freeze(Object.values(EventType));
+
+export type AgUiEventType = `${EventType}`;
 
 export const AG_UI_EVENT = Object.freeze(
-  Object.fromEntries(AG_UI_EVENT_TYPES.map((t) => [t, t])) as Record<AgUiEventType, AgUiEventType>,
+  Object.fromEntries(Object.values(EventType).map((t) => [t, t])) as Record<AgUiEventType, AgUiEventType>,
 );
 
 export interface AgUiEvent {
@@ -40,4 +31,6 @@ export interface DisplayHint {
 export interface AgUiMapperContext {
   threadId: string;
   runId: string;
+  /** When true, human approval/input pauses emit official AG-UI 1.0 RUN_FINISHED(outcome.type='interrupt'). */
+  nativeInterrupt?: boolean;
 }

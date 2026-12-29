@@ -85,11 +85,17 @@ get((paths['/v1/energy'] = {}), '当前电源快照与能源账本', ['运维'])
 post('/v1/energy/report', '外部/手机电源遥测上报 PowerSnapshot', ['运维'], jsonBody([], { nodeId: { type: 'string' }, batteryPercent: { type: 'object' } }));
 get((paths['/v1/policy/audit'] = {}), '查询审计哈希链与完整性校验结果', ['治理']);
 post('/v1/policy/panic', '急停触发/解除（{ active: true|false }）', ['治理'], jsonBody([], { active: { type: 'boolean' } }));
+post('/v1/policy/revocations', '本机签发者吊销令牌并跨机 gossip 广播（带 Ed25519 签发者签名）', ['治理'], jsonBody([], { tokenFingerprint: { type: 'string' }, subjectFingerprints: { type: 'array', items: { type: 'string' } }, tokenIssuerPubKey: { type: 'string' }, reason: { type: 'string' }, broadcast: { type: 'boolean' } }));
+post('/v1/policy/revocations/gossip', 'SAS 互信节点撤销 gossip 接收端（校验签发者签名/防伪造/幂等落库，响应回带全量摘要双向收敛）', ['治理'], jsonBody(['records'], { records: { type: 'array', items: { type: 'object' } } }));
 post('/v1/events:ingest', '批量接收远端 CloudEvents（Inbox 幂等去重，返回 deliveredEventIds）', ['事件'], jsonBody([], { events: { type: 'array', items: { type: 'object' } }, consumerId: { type: 'string' } }));
 
 post((paths['/mcp'] = {}), 'MCP JSON-RPC 2.0 端点（initialize / tools/list / tools/call）', ['外部协议'], jsonBody([], { jsonrpc: { type: 'string' }, id: {}, method: { type: 'string' }, params: { type: 'object' } }));
 post((paths['/v1/mcp'] = {}), 'MCP JSON-RPC 2.0 别名端点', ['外部协议'], jsonBody([], { jsonrpc: { type: 'string' }, method: { type: 'string' } }));
-post((paths['/a2a'] = {}), 'A2A JSON-RPC 2.0 端点（message/send / tasks/get / tasks/cancel）', ['外部协议'], jsonBody([], { jsonrpc: { type: 'string' }, method: { type: 'string' } }));
+get('/mcp', 'MCP Streamable HTTP GET SSE 流（Accept: text/event-stream）', ['外部协议'], [], true);
+get('/v1/mcp', 'MCP Streamable HTTP GET SSE 流别名', ['外部协议'], [], true);
+post((paths['/a2a'] = {}), 'A2A JSON-RPC 2.0 端点（官方 1.0 SendMessage/GetTask/ListTasks/CancelTask 或 A2A-Version: 1.0；兼容 v0.3 message/send）', ['外部协议'], jsonBody([], { jsonrpc: { type: 'string' }, method: { type: 'string' } }));
+get('/.well-known/agent-card.json', '官方 A2A 1.0 AgentCard 发现文档（protocolVersion 1.0）', ['外部协议']);
+get('/.well-known/agent.json', 'AgentCard 发现文档兼容别名', ['外部协议']);
 post((paths['/v1/a2a'] = {}), 'A2A JSON-RPC 2.0 别名端点', ['外部协议'], jsonBody([], { jsonrpc: { type: 'string' }, method: { type: 'string' } }));
 
 // Fix GET+POST share on /v1/capabilities & /v1/providers (above overwrote or replaced pathItem cleanly)

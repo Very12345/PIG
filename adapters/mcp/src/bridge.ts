@@ -6,7 +6,8 @@ import {
   encodeCapabilityIdToToolName,
   PigCapabilityToMcpTool,
 } from './tool-mapping.js';
-import type { McpBridgeCapability, McpGatewayInvoker } from './types.js';
+import type { McpBridgeCapability, McpCallToolResult, McpGatewayInvoker } from './types.js';
+import { createOfficialMcpServer, handleOfficialStreamableHttp } from './official-server.js';
 
 export interface McpServerBridgeOptions {
   capabilities?: Array<McpBridgeCapability>;
@@ -97,6 +98,40 @@ export class McpServerBridge {
     return this.capabilities.some((c) => c.capabilityId === decoded) ? decoded : undefined;
   }
 
+  /**
+   * Execute an MCP tool call strictly through gateway.invoke (PIG CapabilityGateway / Policy).
+   * Shared by legacy JSON-RPC handler and official MCP SDK Server request handlers.
+   */
+  async callToolViaGateway(toolName: string, args: unknown, caller?: unknown): Promise<McpCallToolResult> {
+    const capabilityId = toolName ? this.resolveToolCapability(toolName) : undefined;
+    if (!capabilityId) {
+      const err = new PigException('PIG_NOT_FOUND', `Unknown MCP tool: ${toolName || '(missing)'}`, { retryable: false });
+      return { content: [{ type: 'text', text: serializeErrorText(err) }], isError: true };
+    }
+    try {
+      const effectiveCaller = caller !== undefined ? caller : this.defaultCaller;
+      const result = await this.gateway.invoke(capabilityId, args ?? {}, { caller: effectiveCaller });
+      const text = typeof result === 'string' ? result : result === undefined ? 'null' : JSON.stringify(result);
+      return { content: [{ type: 'text', text }] };
+    } catch (err) {
+      return { content: [{ type: 'text', text: serializeErrorText(err) }], isError: true };
+    }
+  }
+
+  /** Create an official @modelcontextprotocol/sdk Server bound to this bridge's gateway path. */
+  createOfficialServer(opts?: { caller?: unknown }): import('@modelcontextprotocol/sdk/server/index.js').Server {
+    return createOfficialMcpServer(this, opts);
+  }
+
+  /** Handle a Streamable HTTP request (POST/GET/DELETE) via official SDK StreamableHTTPServerTransport. */
+  async handleStreamableHttp(
+    req: import('node:http').IncomingMessage,
+    res: import('node:http').ServerResponse,
+    opts?: { body?: unknown; caller?: unknown; enableJsonResponse?: boolean },
+  ): Promise<void> {
+    return handleOfficialStreamableHttp(this, req, res, opts);
+  }
+
   async handleJsonRpc(message: any, opts?: { caller?: unknown }): Promise<any | null> {
     if (Array.isArray(message)) {
       const results = await Promise.all(message.map((m) => this.handleSingle(m, opts)));
@@ -150,38 +185,12 @@ export class McpServerBridge {
       case 'tools/call': {
         if (isNotification) return null;
         const toolName = typeof msg.params?.name === 'string' ? msg.params.name : '';
-        const capabilityId = toolName ? this.resolveToolCapability(toolName) : undefined;
-        if (!capabilityId) {
-          const err = new PigException('PIG_NOT_FOUND', `Unknown MCP tool: ${toolName || '(missing)'}`, {
-            retryable: false,
-          });
-          return reply({
-            content: [{ type: 'text', text: serializeErrorText(err) }],
-            isError: true,
-          });
-        }
         const args =
           msg.params && msg.params.arguments !== undefined && msg.params.arguments !== null
             ? msg.params.arguments
             : {};
-        try {
-          const caller = opts && 'caller' in opts ? opts.caller : this.defaultCaller;
-          const result = await this.gateway.invoke(capabilityId, args, { caller });
-          const text =
-            typeof result === 'string'
-              ? result
-              : result === undefined
-                ? 'null'
-                : JSON.stringify(result);
-          return reply({
-            content: [{ type: 'text', text }],
-          });
-        } catch (err) {
-          return reply({
-            content: [{ type: 'text', text: serializeErrorText(err) }],
-            isError: true,
-          });
-        }
+        const caller = opts && 'caller' in opts ? opts.caller : this.defaultCaller;
+        return reply(await this.callToolViaGateway(toolName, args, caller));
       }
 
       default:

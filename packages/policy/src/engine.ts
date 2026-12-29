@@ -34,6 +34,13 @@ import type {
 } from './schemas.js';
 import { buildCedarContext, canonicalParamsHash, normalizeParams } from './params.js';
 import type { NormalizeParamsOptions } from './params.js';
+import {
+  canonicalPublicKeyPem,
+  samePublicKey,
+  signRevocationRecord,
+  verifyRevocationRecordSignature,
+} from './revocation-gossip.js';
+import type { SignedRevocationRecord } from './revocation-gossip.js';
 
 export { DecisionTypeSchema, DurationSchema, ExecutionPermitSchema, GrantSpecSchema, RiskBandSchema, RiskClassSchema };
 
@@ -104,6 +111,18 @@ CREATE TABLE IF NOT EXISTS revocations (
   kind TEXT NOT NULL DEFAULT 'token'
 );
 CREATE INDEX IF NOT EXISTS idx_revocations_fp ON revocations(subject_fingerprint);
+CREATE TABLE IF NOT EXISTS revocation_gossip (
+  record_id TEXT PRIMARY KEY,
+  subject_fingerprint TEXT NOT NULL,
+  issuer_pubkey TEXT NOT NULL,
+  revoked_at_ms INTEGER NOT NULL,
+  origin_node_id TEXT NOT NULL,
+  reason TEXT,
+  signature TEXT NOT NULL,
+  received_from_node TEXT,
+  received_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revocation_gossip_fp_issuer ON revocation_gossip(subject_fingerprint, issuer_pubkey);
 CREATE TABLE IF NOT EXISTS perm_reject_cooldown (
   sig_hash TEXT PRIMARY KEY,
   rejected_at INTEGER NOT NULL
@@ -2030,7 +2049,8 @@ export class PolicyEngine {
           this.isFingerprintRevoked(capabilityTokenFingerprint(node)) ||
           this.isFingerprintRevoked(sha256Hex(node.signature)) ||
           this.isFingerprintRevoked(node.subjectPubKey) ||
-          this.isFingerprintRevoked(sha256Hex(node.subjectPubKey))
+          this.isFingerprintRevoked(sha256Hex(node.subjectPubKey)) ||
+          this.isGossipRevoked(capabilityTokenFingerprint(node), node.issuerPubKey)
         ) {
           return { valid: false, reason: `token_revoked_at_${i}` };
         }
@@ -2065,6 +2085,208 @@ export class PolicyEngine {
       .prepare('SELECT revocation_id FROM revocations WHERE subject_fingerprint = ? LIMIT 1')
       .get(fp);
     return Boolean(row);
+  }
+
+  private isGossipRevoked(fp: string, issuerPubKey: string): boolean {
+    let canonicalIssuer = issuerPubKey;
+    try { canonicalIssuer = canonicalPublicKeyPem(issuerPubKey); } catch { /* keep raw */ }
+    const row = this.rawDb()
+      .prepare('SELECT record_id FROM revocation_gossip WHERE subject_fingerprint = ? AND issuer_pubkey = ? LIMIT 1')
+      .get(fp, canonicalIssuer);
+    return Boolean(row);
+  }
+
+  /**
+   * Local issuer-signed revocation: persists locally, signs gossip records with THIS node's issuer key.
+   * Never signs gossip for tokens issued by another key (`broadcastAllowed=false`).
+   */
+  revokeAndSignTokenRevocation(input: {
+    token?: CapabilityToken;
+    tokenFingerprint?: string;
+    tokenIssuerPubKey?: string;
+    subjectFingerprints?: string[];
+    reason?: string;
+  }): { records: SignedRevocationRecord[]; localRevoke: Record<string, unknown>; broadcastAllowed: boolean; reason?: string } {
+    const localRevoke = this.revoke({
+      ...(input.subjectFingerprints ? { subjectFingerprints: input.subjectFingerprints } : {}),
+      ...(input.tokenFingerprint ? { tokenFingerprint: input.tokenFingerprint } : {}),
+      ...(input.token ? { token: input.token } : {}),
+      ...(input.reason ? { scope: { reason: input.reason } } : {}),
+    });
+
+    const rawPub = input.token?.issuerPubKey ?? input.tokenIssuerPubKey ?? this.publicKeyPem;
+    const localCanonical = canonicalPublicKeyPem(this.publicKeyPem);
+    let issuerCanonical: string;
+    try {
+      issuerCanonical = canonicalPublicKeyPem(rawPub);
+    } catch {
+      return { records: [], localRevoke, broadcastAllowed: false, reason: 'invalid_token_issuer_pubkey' };
+    }
+    if (issuerCanonical.trim() !== localCanonical.trim()) {
+      return { records: [], localRevoke, broadcastAllowed: false, reason: 'not_local_issuer_cannot_sign_gossip' };
+    }
+
+    const fps = new Set<string>(input.subjectFingerprints ?? []);
+    if (input.tokenFingerprint) fps.add(input.tokenFingerprint);
+    if (input.token) fps.add(capabilityTokenFingerprint(input.token));
+    const cleanFps = [...fps].filter((x) => typeof x === 'string' && x.trim().length > 0).sort();
+    const originNodeId = this.nodeId || 'local-issuer';
+    const raw = this.rawDb();
+    const insertStmt = raw.prepare(`
+      INSERT OR IGNORE INTO revocation_gossip
+        (record_id, subject_fingerprint, issuer_pubkey, revoked_at_ms, origin_node_id, reason, signature, received_from_node, received_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'self', ?)
+    `);
+    const maxStmt = raw.prepare('SELECT COALESCE(MAX(revoked_at_ms), 0) AS m FROM revocation_gossip WHERE subject_fingerprint = ? AND issuer_pubkey = ?');
+    const now = Date.now();
+    const records: SignedRevocationRecord[] = [];
+    for (const fp of cleanFps) {
+      const prevMax = Number((maxStmt.get(fp, issuerCanonical) as { m?: number } | undefined)?.m ?? 0);
+      const rec = signRevocationRecord({
+        subjectFingerprint: fp,
+        issuerPubKey: issuerCanonical,
+        revokedAtMs: Math.max(now, prevMax + 1),
+        originNodeId,
+        ...(input.reason ? { reason: input.reason } : {}),
+      }, this.privateKeyPem, issuerCanonical);
+      insertStmt.run(rec.recordId, rec.subjectFingerprint, rec.issuerPubKey, rec.revokedAtMs, rec.originNodeId, rec.reason ?? null, rec.signature, now);
+      records.push(rec);
+    }
+    this.revokedFpCache = null;
+    return { records, localRevoke, broadcastAllowed: true };
+  }
+
+  /**
+   * Apply signed gossip records from a SAS-trusted peer (transport auth enforced by HTTP layer).
+   * Idempotent by deterministic recordId; out-of-order safe; issuer-bound revocation checks.
+   */
+  applyRevocationGossip(
+    records: unknown,
+    opts?: { senderNodeId?: string; isIssuerTrusted?: (issuerPubKeyCanonicalPem: string) => boolean },
+  ): { accepted: number; duplicates: number; rejected: Array<{ recordId?: string; reason: string }> } {
+    if (!Array.isArray(records)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'revocation gossip payload records must be an array', { retryable: false });
+    }
+    if (records.length > 1000) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'revocation gossip batch exceeds 1000 records limit', { retryable: false });
+    }
+    const raw = this.rawDb();
+    const insertStmt = raw.prepare(`
+      INSERT OR IGNORE INTO revocation_gossip
+        (record_id, subject_fingerprint, issuer_pubkey, revoked_at_ms, origin_node_id, reason, signature, received_from_node, received_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const selfCanonical = canonicalPublicKeyPem(this.publicKeyPem);
+    const trustStore = this.trustStore || {};
+    const defaultTrustedIssuer = (pub: string): boolean => {
+      if (pub.trim() === selfCanonical.trim()) return true;
+      if (Object.values(trustStore).some((k) => {
+        try { return canonicalPublicKeyPem(k).trim() === pub.trim(); } catch { return false; }
+      })) return true;
+      if (Array.isArray(this.trustedIssuerKeys) && this.trustedIssuerKeys.some((k) => {
+        try { return canonicalPublicKeyPem(k).trim() === pub.trim(); } catch { return false; }
+      })) return true;
+      return false;
+    };
+    const isIssuerTrusted = opts?.isIssuerTrusted ?? defaultTrustedIssuer;
+
+    let accepted = 0;
+    let duplicates = 0;
+    const rejected: Array<{ recordId?: string; reason: string }> = [];
+    const newFingerprints: string[] = [];
+    const now = Date.now();
+    const senderNodeId = opts?.senderNodeId ? String(opts.senderNodeId).slice(0, 128) : 'local';
+
+    this.db.tx(() => {
+      for (const item of records) {
+        const r = item as Partial<SignedRevocationRecord> | null;
+        const rid = r && typeof r.recordId === 'string' ? r.recordId : undefined;
+        if (!r || typeof r !== 'object' || typeof r.subjectFingerprint !== 'string' || r.subjectFingerprint.length < 8 || r.subjectFingerprint.length > 128
+          || typeof r.issuerPubKey !== 'string' || r.issuerPubKey.length < 32 || r.issuerPubKey.length > 2048
+          || typeof r.revokedAtMs !== 'number' || !Number.isFinite(r.revokedAtMs) || r.revokedAtMs < 1 || r.revokedAtMs > now + 300_000
+          || typeof r.originNodeId !== 'string' || !r.originNodeId.trim() || r.originNodeId.length > 128
+          || (r.reason !== undefined && r.reason !== null && (typeof r.reason !== 'string' || r.reason.length > 1024))
+          || typeof r.signature !== 'string' || typeof r.recordId !== 'string') {
+          rejected.push({ ...(rid ? { recordId: rid } : {}), reason: 'invalid_record_shape' });
+          continue;
+        }
+
+        if (!verifyRevocationRecordSignature(r as SignedRevocationRecord)) {
+          rejected.push({ recordId: rid, reason: 'invalid_signature' });
+          continue;
+        }
+
+        let canonicalIssuer: string;
+        try {
+          canonicalIssuer = canonicalPublicKeyPem(r.issuerPubKey);
+        } catch {
+          rejected.push({ recordId: rid, reason: 'invalid_issuer_pubkey' });
+          continue;
+        }
+
+        // If originNodeId matches a known SAS peer in trustStore, record must be signed by that same peer's key.
+        const expectedOriginPub = trustStore[r.originNodeId];
+        if (expectedOriginPub && !samePublicKey(expectedOriginPub, canonicalIssuer)) {
+          rejected.push({ recordId: rid, reason: 'origin_issuer_pubkey_mismatch' });
+          continue;
+        }
+
+        if (!isIssuerTrusted(canonicalIssuer)) {
+          rejected.push({ recordId: rid, reason: 'issuer_not_trusted' });
+          continue;
+        }
+
+        const res = insertStmt.run(
+          r.recordId,
+          r.subjectFingerprint,
+          canonicalIssuer,
+          Math.floor(r.revokedAtMs),
+          r.originNodeId,
+          r.reason ?? null,
+          r.signature,
+          senderNodeId,
+          now,
+        );
+        if (Number(res.changes) > 0) {
+          accepted++;
+          newFingerprints.push(r.subjectFingerprint);
+        } else {
+          duplicates++;
+        }
+      }
+    });
+
+    if (accepted > 0) {
+      this.revokedFpCache = null;
+      this.safeEmit(this.hooks.onRevoked, {
+        type: 'PermissionRevoked',
+        eventType: 'PermissionRevoked',
+        source: 'revocation_gossip',
+        originNodeId: this.nodeId,
+        senderNodeId: opts?.senderNodeId,
+        revokedAt: now,
+        subjectFingerprints: newFingerprints,
+      });
+    }
+
+    return { accepted, duplicates, rejected };
+  }
+
+  /** Export persisted signed gossip records for anti-entropy sync and restart recovery. */
+  exportRevocationGossip(sinceMs = 0): SignedRevocationRecord[] {
+    const rows = this.rawDb()
+      .prepare('SELECT * FROM revocation_gossip WHERE revoked_at_ms >= ? ORDER BY revoked_at_ms ASC, record_id ASC')
+      .all(Math.max(0, sinceMs)) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      recordId: String(row.record_id),
+      subjectFingerprint: String(row.subject_fingerprint),
+      issuerPubKey: String(row.issuer_pubkey),
+      revokedAtMs: Number(row.revoked_at_ms),
+      originNodeId: String(row.origin_node_id),
+      ...(row.reason !== null && row.reason !== undefined ? { reason: String(row.reason) } : {}),
+      signature: String(row.signature),
+    }));
   }
 
   revoke(input: {

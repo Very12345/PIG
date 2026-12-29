@@ -72,10 +72,33 @@ node scripts/audit-adr.mjs --json # ADR 静态审计（--json 只写 stdout，�
 > - **T-01（Workflow 同层并发）** ✅ 已合并（PR #2）
 > - **T-03（SSE 续流与断线重连一致性）** ✅ 已合并（PR #2，保持原 `attempt_id` 契约下的连接连续与 `lastSeq` 回放）
 > - **T-04（流式 `.part` blob 同步与断点续传）** ✅ 主体已合并（PR #2；剩余可做的可选项仅为超大规模下 256 桶增量清单优化）
-> - **T-11（Keychain Vault 桥）** 的 **macOS Keychain 部分** ✅ 已合并（PR #1）；**Linux Secret Service（`secret-tool`）子任务仍可认领**
-> - **T-12（CI 与跨平台测试）** 的**首版 Ubuntu CI** ✅ 已合并（PR #1）；剩余的 **“清理测试硬编码盘符路径、开启 macOS/Windows CI 矩阵”** 仍可认领（见下方补充任务 T-15）
+> - **T-11（Keychain Vault 桥）** 的 **macOS Keychain 部分** ✅ 已合并（PR #1）；**Linux Secret Service（`secret-tool`）子任务后续维护者批次也已完成**
+> - **T-12（CI 与跨平台测试）** 的**首版 Ubuntu CI** ✅ 已合并（PR #1）；剩余的 **“清理测试硬编码盘符路径、开启 Windows CI 矩阵”** 后续维护者批次也已完成（见 T-15 / T-12）
 >
-> **仍可认领的主线任务**：T-02、T-05、T-06、T-07、T-08、T-09、T-10、T-14、T-13（以及 T-11 的 Linux 部分、T-15）。
+> **后续维护者批次已合并/完成（本地开发批次）**：
+> - **T-13（隐私泄漏自动门禁脚本）** ✅ 已完成：`scripts/check-privacy-leaks.mjs` + `privacy-allowlist.json`（`pnpm lint:privacy`，已接入 `verify-all.mjs`；覆盖 Tailscale IP/密钥 token/私钥块/个人用户目录路径，日志对疑似密钥打码）
+> - **T-02（Agent 子委派并发池与预算预扣）** ✅ 已完成：`AgentCore.delegateBatch`（实例级 `maxConcurrentChildren` 并发池、DB 事务内 `token_reserved` 原子预扣与结算、默认外部 `internal=false` 严格防深度伪造）及 Gateway `agent.delegate_batch`
+> - **T-05（L2 `h2s://` 自动发布与目录闭环）** ✅ 已完成：`/health` 按对端来源发布可达 `l2Endpoint`（不含 `0.0.0.0`）；经签名 L2 `capabilities.list` 拉取目录（TLS 证书公钥 pin）自动按节点分桶同步进本地 `CapabilityRegistry`（不覆盖本机记录，下线自动清理）；支持 opt-in `config.l2Rpc.enabled` 自动启动 L2
+>
+> **第二批（跨平台 TTS/Vault/CI）已完成**：
+> - **T-10（跨平台 TTS Provider 抽象）** ✅ 已完成：`packages/runtime/src/tts.ts`（`TtsRegistry` / `TtsProvider` / `registerTtsProvider` / `registerModelTtsProvider`），`synthesizeTtsWav` 优先走注册 Provider、未注册回退内置 Windows SAPI（分段合成 WAV 拼接，**已消除原 600 字静默截断**），无 Provider 非 Windows 如实返回 `ttsUnavailable`。
+> - **T-11（Vault 系统 CLI 密钥库桥）** ✅ 已完成（macOS Keychain 此前已合入；本次新增 **Linux `secret-service`（`/usr/bin/secret-tool`）** `ProtectionMode`：stdin 传密钥、白名单 token 防注入、重开不降级、roundtrip 失败报错不换钥匙；并修复了 keychain/dpapi 迁移换钥匙不重包信封的数据丢失隐患）。真实 Linux 桌面 `secret-tool` 端到端需有桌面会话的 Linux 环境复验。
+> - **T-15 / T-12（盘符硬编码清理与 CI 矩阵）** ✅ 已完成：`new-model-pipeline` 去除 `D:/Code` 硬编码；CI 加入 `lint:privacy` 门禁与 `windows-latest` 矩阵（Windows 本地核心子集 224/224 实测通过）。
+>
+> **第三批（S06 双路采集状态机 + 官方 MCP SDK）已完成**：
+> - **T-09（S06 音频采集抽象与 30s 分段/低电保录音调度）** ✅ 已完成（Windows WASAPI 原生采集设备后端按任务约定不在本任务内，可另拆 PR）：`packages/runtime/src/audio-capture.ts` 定义 `AudioCaptureSource`（麦克风/系统回环双路，`isRealDevice` 严格区分真实设备与模拟源）与 `DualChannelCaptureSession` 状态机：精确 30s 窗口切片与通道标记、分段 WAV 落盘（含混音轨）、低电阈值自动暂停摘要 LLM（**录音与落盘持续，低电期间 LLM 调用 0 次**）、电量恢复自动补跑积压摘要；无采集源返回 `missing_external`，模拟源返回 `simulated` 且均不计 `matrixReady`。S06 桥接支持 `lowBattery: true` 端到端降级（0 次 LLM 调用、如实 `partial`）与 `captureEvidence` 污点传递。
+> - **T-06（官方 MCP TypeScript SDK 接入）** ✅ 已完成：锁定官方纯 JS `@modelcontextprotocol/sdk@1.32.3`（NATIVE-ISOLATION 审计 PASS、lockfile 原生包命中 0）。新增薄适配 `official-server.ts`（官方 `Server` + `StreamableHTTPServerTransport` + 官方 `StdioServerTransport`，`tools/call` 统一走 `bridge.callToolViaGateway` → `gateway.invoke` 绝不旁路 Policy）与 `official-client.ts`（`OfficialMcpClient` 支持 Streamable HTTP + stdio，`McpOAuthClientProvider` 实现 OAuth 2.1 authorization_code + PKCE S256 + DCR 动态注册，token 默认仅存内存、支持注入 Vault 持久化钩子、不自动弹浏览器）。PIG HTTP `/mcp` 按 `Accept: text/event-stream` 内容协商走官方 Streamable HTTP，旧 JSON-RPC 路径保留兼容。交叉互操作测试覆盖官方独立 Client ↔ PIG 服务端 SSE 流、PIG `OfficialMcpClient` ↔ 官方独立服务端、真 `NodeRuntime` `/mcp`、OAuth 2.1 完整 PKCE 换 token 重连全流程。
+>
+> **第四批（协议规范对齐 + 撤销 gossip + 浏览器授权 Profile 宿主）已完成**：
+> - **T-07（A2A / AG-UI 协议规范对齐官方版本）** ✅ 已完成：选型说明 —— `@a2a-js/sdk@1.3.0` 在 dependencies 中直接声明原生 `better-sqlite3`（会污染 `pnpm-lock.yaml` 原生隔离），故按 T-07 明文允许的「按规范契约实现」路径，对照官方 SDK 1.3.0 `toJSON/fromJSON` 源码与实测 codec 输出实现纯 TS 官方 **A2A 1.0** proto3 JSON wire（`adapters/a2a/src/v1.ts`：`SendMessage`/`SendStreamingMessage`/`SubscribeToTask`/`GetTask`/`ListTasks`/`CancelTask`/`GetExtendedAgentCard`，`TASK_STATE_*`、`ROLE_*`、`Part { text }` 无 `kind`、`StreamResponse` oneof 包装、`A2A-Version` 头、`VERSION_NOT_SUPPORTED -32009` 与 `google.rpc.ErrorInfo`），同时保留 v0.3 兼容路径；已用**真实官方 `@a2a-js/sdk@1.3.0` Client**（`A2A-Version: 1.0`）对 PIG `/a2a` 实测 `sendMessage`/`getTask`/`sendMessageStream`/`GetExtendedAgentCard` 全部互通。新增 `/.well-known/agent-card.json`（`protocolVersion: "1.0"`），非回环未鉴权仍 401/403。AG-UI 侧锁定纯 JS `@ag-ui/core@1.0.7`（ADR-0018 钉版）：`AG_UI_EVENT_TYPES` 与官方 32 个 `EventType` 完全一致，提供官方 `EventSchema` 校验器 `validateAgUiEvent`、原生 `nativeInterrupt` 模式（`RUN_FINISHED` + `outcome.type='interrupt'`，`InterruptSchema` 校验通过）与 `ResumeEntry`→PIG 恢复转换；SSE 改为标准 `data:` 无名事件帧（保留 `: ag-ui` 注释标记，原生 EventSource 可直接收帧）。
+> - **T-14（能力令牌撤销列表跨机 gossip）** ✅ 已完成：`packages/policy/src/revocation-gossip.ts` 与 `PolicyEngine` 方法（`revokeAndSignTokenRevocation` / `applyRevocationGossip` / `exportRevocationGossip`）：Ed25519 签发者签名记录（`recordId` 为签名载荷确定性哈希），校验记录签名 + 受信签发者（本机或 SAS 互信 `trustStore` 公钥）+ `originNodeId` 与签发公钥绑定防伪造；落库于独立 `revocation_gossip` 表并在 `verifyCapabilityToken` 链上每一环按 `(subject_fingerprint, issuer_pubkey)` 精确匹配——即便受信恶意对端用自己的合法私钥签名他人票指纹，**也无法吊销别人签发的票**（防 DoS）。`record_id` 幂等去重、乱序重放幂等、SQLite 持久化重启不丢。运行层 `revocation-gossip-sync.ts` 在 SAS 互信节点间以 `signRequestHeaders` 签名的 `POST /v1/policy/revocations/gossip` 双向推送并合并对端回带摘要（双向反熵），本地新入口 `rt.revokeTokenAndGossip` / `POST /v1/policy/revocations`。双真 `NodeRuntime` SAS 配对实测吊销跨机生效、伪造拒收、B 重启后依然拒用。
+> - **T-08（ADR-0013 独立浏览器 Profile 宿主）** ✅ 已完成（Tier-2 `launchPersistentContext`；Tier-1 MV3 扩展选 tab 通道不在本任务内，另列 F-02）：新增独立纯 JS 适配包 `@pig/adapter-browser-profile`（`playwright-core@1.66.1` 懒加载，零核心包依赖混入、零原生 `.node` 依赖）。强制用户显式 `executablePath` 与独立 `profileDir`（0700 权限，拒绝默认浏览器 User Data 目录）、非空域名白名单（禁 `*`、禁 `file:`/`javascript:`）；路由层手动逐跳解析重定向（`maxRedirects: 0`）确保 302 跳出白名单的目标域**在发出任何网络字节前即被阻断**并关闭页面；Cookie/存储/表单密码值绝不导出到返回对象、DataCore 或日志；DOM 文本携带 `paramsContainUntrusted`/`untrusted`/`taintContext` 污点标记（经实测触发 Policy `untrusted_params_side_effect_require_approval`）；`close()`/`unbind()` 立即关闭 context 并释放浏览器子进程与 Profile SingletonLock。本机真实 headless Edge 测试通过；CI 无浏览器时显式 `describe.skip`。
+>
+> **T-01～T-15 主线任务包现已全部完成或闭环**。为保持社区可参与，仍开放以下**新增可选跟进任务**（认领新任务而非重做已完成的 T 编号）：
+> - **F-01 Windows WASAPI 原生双路采集后端**（T-09 可选延伸）：实现 `AudioCaptureSource` 接口对接真实系统麦克风（WASAPI capture）与系统回环（WASAPI loopback）PCM 流，接入 `DualChannelCaptureSession`；需真机 10 分钟双路录音+低电注入证据，不可伪造 `matrixReady`。
+> - **F-02 ADR-0013 Tier-1 MV3 扩展显式选 tab 共享桥**（T-08 上层）：浏览器扩展弹窗用户选 tab，`tabId + origin + TTL + token` 绑定，不导出 Cookie 到磁盘、不开默认 Profile 调试端口；与 `BrowserProfileHost` 并存互补。
+> - **F-03 真实桌面 Linux `secret-tool` 跨机回归 + Vault-backed MCP OAuth token 持久化挂钩**（T-11/T-06 延伸）：在带桌面 Secret Service 的 Linux 机器跑真实 `secret-tool` 端到端 roundtrip；将 `McpOAuthClientProvider` 的 `storage` 钩子对接 CredentialVault 加密存储（非明文文件）。
+> - **F-04 `T-04` 超大规模 256 桶增量清单同步优化**（T-04 可选优化）：十万级对象同步目录场景下用分桶 Merkle/哈希清单减少全量 diff 开销。
 > 认领前建议先拉最新 `main`（`git pull --ff-only origin main`），分支必须从最新 `main` 切出。
 
 > 认领规则：每个任务独立一个分支（建议 `feat/tXX-简短描述`），**一个 PR 只做一个任务**（小任务 S 约 0.5~1 天，M 约 1~3 天，L 约 3~7 天净工作量）。所有 PR 必须附带新增测试并通过 `pnpm build`、`pnpm typecheck`、`pnpm lint:imports` 以及相关测试文件；纯前端改动请附无头 Chrome/Edge 截图或测试断言证明无控制台报错。

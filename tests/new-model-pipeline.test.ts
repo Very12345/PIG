@@ -85,7 +85,7 @@ describe('双皮肤新版四足小猪全链路', () => {
     const candidates = [
       process.env.PIG_PYTHON,
       ...(process.platform === 'win32'
-        ? [fs.existsSync('D:/Code/anaconda/python.exe') ? 'D:/Code/anaconda/python.exe' : undefined, 'python']
+        ? ['python', 'python3']
         : ['python3', 'python']),
     ].filter((v): v is string => Boolean(v));
     let pyExe: string | null = null;

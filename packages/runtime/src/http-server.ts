@@ -6,9 +6,10 @@ import type { AddressInfo } from 'node:net';
 import { PigException, toPigException } from '@pig/contract';
 import { makeFloatingRef, createSyncHttpHandler } from '@pig/data-core';
 import { verifySignedHeaders } from './node-transport-auth.js';
+import { isTrustedRevocationIssuer, revokeTokenAndGossipOnRuntime } from './revocation-gossip-sync.js';
 import type { NodeRuntime } from './node-runtime.js';
 import { McpServerBridge } from '@pig/adapter-mcp';
-import { A2AJsonRpcAdapter } from '@pig/adapter-a2a';
+import { A2AJsonRpcAdapter, isA2aV1Method, a2aV1ErrorResponse, A2A_V1_ERROR_CODE } from '@pig/adapter-a2a';
 import { AgUiStreamMapper } from '@pig/adapter-ag-ui';
 import { handleUiHttpRequest } from './ui-api.js';
 import { handleEcosystemHttpRequest, isLoopbackRequest, requiredScopeForRequest } from './ecosystem-api.js';
@@ -170,6 +171,16 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
   const sseClients = new Set<http.ServerResponse>();
   let mcpBridge: McpServerBridge | undefined;
   let a2aAdapter: A2AJsonRpcAdapter | undefined;
+  const ensureA2aAdapter = (): A2AJsonRpcAdapter => {
+    if (!a2aAdapter) {
+      a2aAdapter = new A2AJsonRpcAdapter({
+        workflow: runtime.workflow,
+        gateway: runtime.gateway,
+        agent: (runtime as any).agent,
+      });
+    }
+    return a2aAdapter;
+  };
 
   const server = http.createServer(async (req, res) => {
     applyCorsHeaders(req, res);
@@ -348,11 +359,14 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
 
       // Health heartbeat — deliberately zero-IO and non-blocking so child crashes never delay it.
       if (method === 'GET' && pathname === '/health') {
+        const localAddr = String(req.socket.localAddress || '').replace(/^::ffff:/i, '');
+        const l2Ep = typeof (runtime as any).getL2AdvertiseEndpoint === 'function' ? (runtime as any).getL2AdvertiseEndpoint(localAddr) : undefined;
         sendJson(res, 200, {
           ok: true,
           nodeId: runtime.nodeId,
           status: 'ok',
           timestamp: new Date().toISOString(),
+          ...(l2Ep ? { l2Endpoint: l2Ep } : {}),
         });
         return;
       }
@@ -581,9 +595,16 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
-      // Standard protocol adapters over HTTP: MCP JSON-RPC, A2A JSON-RPC, AG-UI SSE
-      if (method === 'POST' && (pathname === '/mcp' || pathname === '/v1/mcp')) {
-        const body = await readJsonBody(req);
+      // Standard protocol adapters over HTTP: MCP JSON-RPC (legacy) + official MCP Streamable HTTP (Accept: text/event-stream), A2A, AG-UI
+      if ((pathname === '/mcp' || pathname === '/v1/mcp') && (method === 'POST' || method === 'GET')) {
+        const acceptHeader = String(req.headers.accept || '');
+        const useOfficialStreamableHttp = acceptHeader.includes('text/event-stream');
+        if (method === 'GET' && !useOfficialStreamableHttp) {
+          res.setHeader('Allow', 'POST, GET (Accept: text/event-stream)');
+          sendJson(res, 405, { jsonrpc: '2.0', error: { code: -32600, message: 'Use POST for JSON-RPC or Accept: text/event-stream for Streamable HTTP SSE stream' }, id: null });
+          return;
+        }
+        const body = method === 'POST' ? await readJsonBody(req) : undefined;
         const includeTestFixtures =
           url.searchParams.get('includeTestFixtures') === '1' || url.searchParams.get('includeTestFixtures') === 'true' ||
           body?.includeTestFixtures === true || body?.params?.includeTestFixtures === true ||
@@ -604,6 +625,10 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         const caller = verifiedNodeId
           ? makeNodeCaller(verifiedNodeId)
           : ((req as any)._pigDeviceAuth ? makeDeviceCaller((req as any)._pigDeviceAuth) : undefined);
+        if (useOfficialStreamableHttp) {
+          await mcpBridge.handleStreamableHttp(req, res, { ...(body !== undefined ? { body } : {}), caller });
+          return;
+        }
         const resp = await Promise.resolve(mcpBridge.handleJsonRpc(body as any, { caller }));
         if (resp === null || resp === undefined) {
           res.statusCode = 202;
@@ -613,20 +638,54 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, resp);
         return;
       }
+      if (method === 'GET' && (pathname === '/.well-known/agent-card.json' || pathname === '/.well-known/agent.json')) {
+        const host = String(req.headers.host || url.host);
+        const a2aUrl = `${url.protocol}//${host}/a2a`;
+        sendJson(res, 200, ensureA2aAdapter().getAgentCardV1(a2aUrl));
+        return;
+      }
       if (method === 'POST' && (pathname === '/a2a' || pathname === '/v1/a2a')) {
         const body = await readJsonBody(req);
         // Reuse singleton adapter per HTTP server so taskCache is preserved across requests.
-        if (!a2aAdapter) {
-          a2aAdapter = new A2AJsonRpcAdapter({
-            workflow: runtime.workflow,
-            gateway: runtime.gateway,
-            agent: (runtime as any).agent,
-          });
-        }
+        const adapter = ensureA2aAdapter();
         const caller = verifiedNodeId
           ? makeNodeCaller(verifiedNodeId)
           : ((req as any)._pigDeviceAuth ? makeDeviceCaller((req as any)._pigDeviceAuth) : undefined);
-        const resp = await Promise.resolve(a2aAdapter.handleRequest(body as any, { caller }));
+
+        // Official A2A 1.0 negotiation (ADR-0018): A2A-Version: 1.0 or v1.0 PascalCase methods use v1.0 proto3 JSON wire;
+        // missing/0.3 header + legacy methods keep v0.3 compat wire (same rule as @a2a-js/sdk ABSENT_HEADER_VERSION='0.3').
+        const versionHeader = String(req.headers['a2a-version'] || '').trim();
+        if (versionHeader && !['1.0', '1.0.0', '0.3', '0.3.0'].includes(versionHeader)) {
+          const vr = a2aV1ErrorResponse(body?.id ?? null, A2A_V1_ERROR_CODE.VERSION_NOT_SUPPORTED, `Unsupported A2A-Version: ${versionHeader}`, 'VERSION_NOT_SUPPORTED');
+          sendJson(res, 400, vr);
+          return;
+        }
+        const legacyForced = versionHeader === '0.3' || versionHeader === '0.3.0';
+        const useV1 = !legacyForced && (versionHeader === '1.0' || versionHeader === '1.0.0' || isA2aV1Method(body?.method));
+        if (useV1) {
+          const isStreamMethod = body?.method === 'SendStreamingMessage' || body?.method === 'SubscribeToTask';
+          if (isStreamMethod) {
+            res.statusCode = 200;
+            res.setHeader('content-type', 'text/event-stream; charset=utf-8');
+            res.setHeader('cache-control', 'no-cache');
+            res.setHeader('connection', 'keep-alive');
+            res.flushHeaders?.();
+            for await (const env of adapter.handleV1Stream(body as any, { caller, streamTimeoutMs: Number(url.searchParams.get('timeoutMs') || 15000) || 15000 })) {
+              if (res.writableEnded || res.destroyed) break;
+              res.write(`data: ${JSON.stringify(env)}\n\n`);
+            }
+            res.end();
+            return;
+          }
+          const v1Body = body?.method === 'GetExtendedAgentCard'
+            ? { ...body, params: { ...(body?.params && typeof body.params === 'object' ? body.params : {}), url: `${url.protocol}//${String(req.headers.host || url.host)}/a2a` } }
+            : body;
+          const resp = await adapter.handleV1Request(v1Body as any, { caller });
+          sendJson(res, 200, resp);
+          return;
+        }
+
+        const resp = await Promise.resolve(adapter.handleRequest(body as any, { caller }));
         sendJson(res, 200, resp);
         return;
       }
@@ -636,11 +695,16 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         const taskId = decodeURIComponent(aguiMatch[1]);
         const task: any = runtime.workflow.getTask(taskId);
         const lastSeq = Number(url.searchParams.get('lastSeq') || 0) || 0;
-        const mapper = new AgUiStreamMapper({ threadId: task.sessionId || taskId, runId: task.attemptId || taskId });
+        const mapper = new AgUiStreamMapper({
+          threadId: task.sessionId || taskId,
+          runId: task.attemptId || taskId,
+          nativeInterrupt: url.searchParams.get('nativeInterrupt') === 'true' || url.searchParams.get('nativeInterrupt') === '1',
+        });
         const pendingEvents: any[] = [];
         let live = false;
         const sendEvent = (ev: any): void => {
-          if (!res.writableEnded && !res.destroyed) res.write(`event: ag-ui\ndata: ${JSON.stringify(ev)}\n\n`);
+          // Standard SSE unnamed event (data-only) so native EventSource.onmessage receives all AG-UI frames.
+          if (!res.writableEnded && !res.destroyed) res.write(`: ag-ui\ndata: ${JSON.stringify(ev)}\n\n`);
         };
         let sub: any;
         try {
@@ -882,6 +946,38 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         const rangeRes = await Promise.resolve(evBus.getPublishedRange(String(body.source || ''), Number(body.fromSeq || 0), Number(body.toSeq || 0)));
         const events = Array.isArray(rangeRes) ? rangeRes : (Array.isArray(rangeRes?.events) ? rangeRes.events : []);
         sendJson(res, 200, { ok: true, events });
+        return;
+      }
+      // T-14: signed cross-node capability token revocation gossip (issuer signature + SAS peer transport auth)
+      if (method === 'POST' && pathname === '/v1/policy/revocations/gossip') {
+        if (!isLoopback && !verifiedNodeId) {
+          sendJson(res, 401, { ok: false, error: { code: 'PIG_UNAUTHENTICATED', message: 'Revocation gossip requires SAS node signature headers' } });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const senderNodeId = verifiedNodeId ?? 'loopback';
+        const out = runtime.policy.applyRevocationGossip(body.records ?? [], {
+          senderNodeId,
+          isIssuerTrusted: (pub: string) => isTrustedRevocationIssuer(runtime, pub),
+        });
+        sendJson(res, 200, {
+          ok: out.rejected.length === 0 || out.accepted > 0,
+          ...out,
+          records: runtime.policy.exportRevocationGossip().slice(-2000),
+        });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/policy/revocations') {
+        if (!isLoopback) {
+          const devAuth = (req as any)._pigDeviceAuth;
+          if (!devAuth || !runtime.mobileAuth?.hasScope?.(devAuth, 'admin')) {
+            sendJson(res, 403, { ok: false, error: { code: 'PIG_FORBIDDEN', message: 'Local token revocation requires loopback or admin device scope' } });
+            return;
+          }
+        }
+        const body = await readJsonBody(req);
+        const out = await revokeTokenAndGossipOnRuntime(runtime, body as any);
+        sendJson(res, 200, { ok: true, ...out });
         return;
       }
       if (method === 'POST' && pathname === '/v1/events:ingest') {

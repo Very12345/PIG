@@ -18,3 +18,16 @@ export { McpStdioClient, buildWhitelistedEnv } from './client.js';
 export type { McpStdioClientOptions } from './client.js';
 export { McpServerBridge } from './bridge.js';
 export type { McpServerBridgeOptions } from './bridge.js';
+export {
+  createOfficialMcpServer,
+  handleOfficialStreamableHttp,
+  startOfficialMcpStdio,
+} from './official-server.js';
+export type { OfficialMcpServerOptions, OfficialStreamableHttpHandleOptions } from './official-server.js';
+export { OfficialMcpClient, McpOAuthClientProvider } from './official-client.js';
+export type {
+  OfficialMcpClientOptions,
+  OfficialMcpTransportConfig,
+  McpOAuth21ProviderOptions,
+  OAuthProviderStorageHooks,
+} from './official-client.js';

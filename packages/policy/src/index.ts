@@ -50,3 +50,11 @@ export type {
 } from './engine.js';
 export { normalizeParams, canonicalParamsHash, buildCedarContext } from './params.js';
 export type { NormalizeParamsOptions } from './params.js';
+export {
+  canonicalPublicKeyPem,
+  samePublicKey,
+  signRevocationRecord,
+  verifyRevocationRecordSignature,
+  computeRevocationRecordId,
+} from './revocation-gossip.js';
+export type { SignedRevocationRecord, RevocationRecordFields } from './revocation-gossip.js';

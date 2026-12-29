@@ -55,7 +55,7 @@ export function buildWhitelistedEnv(extra?: Record<string, string>): Record<stri
   return env;
 }
 
-function extractMcpErrorText(result: McpCallToolResult): string {
+export function extractMcpErrorText(result: McpCallToolResult): string {
   const parts: string[] = [];
   if (Array.isArray(result.content)) {
     for (const item of result.content) {
@@ -77,7 +77,7 @@ function extractMcpErrorText(result: McpCallToolResult): string {
   return joined;
 }
 
-function isRetryableUpstreamText(text: string): boolean {
+export function isRetryableUpstreamText(text: string): boolean {
   return /timeout|timed\s*out|temporar|unavailable|rate\s*limit|too\s*many|429|502|503|504|network|ECONNRESET|ETIMEDOUT|EAI_AGAIN|try\s*again|overloaded|busy/i.test(
     text,
   );

@@ -113,6 +113,24 @@ describe('Wave 1 Auth/HTTP security remediation (real LAN IP non-loopback)', () 
     expect(localMcp.status).toBe(200);
   }, 30_000);
 
+  it('T-07: A2A 1.0 methods (A2A-Version: 1.0) and AgentCard stay 401/403 on unauthenticated non-loopback while loopback works', async () => {
+    const v1Post = await fetch(`${lanBase}/a2a`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'A2A-Version': '1.0' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { parts: [{ text: 'hi' }] } } }),
+    });
+    expect([401, 403]).toContain(v1Post.status);
+
+    const pascalPost = await postJson(lanBase, '/a2a', { jsonrpc: '2.0', id: 2, method: 'GetTask', params: { id: 'x' } });
+    expect([401, 403]).toContain(pascalPost.status);
+
+    const cardGet = await fetch(`${lanBase}/.well-known/agent-card.json`, { signal: AbortSignal.timeout(5000) });
+    expect([401, 403]).toContain(cardGet.status);
+
+    const localCard = await (await fetch(`${loopBase}/.well-known/agent-card.json`)).json() as any;
+    expect(localCard.supportedInterfaces?.[0]?.protocolVersion).toBe('1.0');
+  }, 30_000);
+
   it('P0-11: mobile Bearer invokes /v1/capabilities/invoke over LAN without node signature (caller=device), and node-signed invoke succeeds without mobile token with forced node caller', async () => {
     const voiceDev = issueDeviceToken(['voice'], 'voice-phone');
     const vRes = await postJson(

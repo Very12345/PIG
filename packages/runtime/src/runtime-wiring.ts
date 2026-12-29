@@ -526,6 +526,18 @@ export async function syncRemoteNodesToCalc(rt: any): Promise<void> {
       if (descriptors.length > 0 && typeof calc.registerNodeCapabilities === 'function') {
         calc.registerNodeCapabilities(nodeId, descriptors);
       }
+      // T-05: mirror peer L2 endpoint and capabilities into local registry for direct h2s:// routing.
+      // Prefer signed/encrypted L2 capabilities.list when L2 endpoint is advertised; fall back to HTTP list otherwise.
+      const l2Ep = typeof hJson?.l2Endpoint === 'string' ? hJson.l2Endpoint : undefined;
+      const identityMatches = !hJson?.nodeId || String(hJson.nodeId) === c.nodeId;
+      if (l2Ep && identityMatches) {
+        let capsList: Array<Record<string, any>> | null = null;
+        try { capsList = typeof rt.fetchPeerCapabilitiesOverL2 === 'function' ? await rt.fetchPeerCapabilitiesOverL2(l2Ep, c.nodeId) : null; } catch { capsList = null; }
+        const sourceCaps = (capsList && capsList.length > 0 ? capsList : descriptors).filter((d: any) => d && typeof d.capabilityId === 'string');
+        if (typeof rt.registerPeerL2Endpoint === 'function') {
+          rt.registerPeerL2Endpoint(c.nodeId, l2Ep, sourceCaps.map((d: any) => ({ ...d, nodeId: c.nodeId })));
+        }
+      }
       calc.setNodeMeta?.(nodeId, {
         isOwnedNode: c.isOwned !== false,
         labels: { source: 'runtime-mesh-sync', endpoint: c.endpoint },

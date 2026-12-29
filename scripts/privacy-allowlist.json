@@ -1,0 +1,24 @@
+{
+  "notes": "Explicit literals permitted by check-privacy-leaks.mjs. allowIps: 100.64.0.10/11 are documentation placeholders for PC/phone from the open-source scrub, 100.100.100.200 is Tailscale's public MagicDNS resolver. allowValues: publicly committed unit-test dummy keys (not real credentials). Never add real secrets here.",
+  "allowIps": [
+    "100.64.0.10",
+    "100.64.0.11",
+    "100.100.100.200"
+  ],
+  "allowValues": [
+    "sk-live-super-secret-123456",
+    "sk-test-supersecret-12345",
+    "sk-PREEXISTING-PLAINTEXT-LEAK",
+    "sk-abcdef1234567890SECRET",
+    "sk-plain-should-not-stay",
+    "sk-wrong-super-private-99999",
+    "sk-real-vault-secret-abcdef",
+    "sk-live-SECRET-abcdef1234567890",
+    "sk-restart-vault-secret-987654",
+    "sk-supersecret-abcdef123456",
+    "sk-cloud-secret-must-not-leak-999888",
+    "sk-keychain-test-secret-999",
+    "sk-live-supersecret-4f9a8b7c6d5e-NOT-IN-JSON"
+  ],
+  "allowValuePrefixes": []
+}

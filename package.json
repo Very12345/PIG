@@ -18,6 +18,7 @@
     "verify:all": "node scripts/verify-all.mjs",
     "audit:adr": "node scripts/audit-adr.mjs",
     "lint:imports": "node scripts/lint-imports.mjs",
+    "lint:privacy": "node scripts/check-privacy-leaks.mjs",
     "package:release": "node scripts/package-release.mjs",
     "generate:openapi": "node scripts/generate-openapi.mjs"
   },
