@@ -65,6 +65,29 @@ export interface CollectCandidatesOptions {
   dataFlow?: DataFlowClass;
   preferOwned?: boolean;
   includeUnavailable?: boolean;
+  optimizeCost?: boolean;
+}
+
+export interface ProviderQuotaPolicySpec {
+  modelId?: string;
+  dailyTokenLimit?: number | null;
+  inputPerMillionUsd?: number;
+  outputPerMillionUsd?: number;
+}
+
+export interface ProviderQuotaLedgerRow {
+  day: string;
+  providerId: string;
+  modelId: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  callCount: number;
+  dailyTokenLimit: number | null;
+  remainingDailyTokens: number | null;
+  estimatedCostUsd: number | null;
+  costStatus: 'priced' | 'partial_unknown_price' | 'unknown_price' | 'no_calls';
+  unpricedCallCount: number;
 }
 
 interface HealthEntry {
@@ -130,6 +153,30 @@ export class ProviderCore {
         completion_tokens INTEGER NOT NULL DEFAULT 0,
         total_tokens INTEGER NOT NULL DEFAULT 0,
         call_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (provider_id, model_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS provider_daily_usage (
+        day TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        call_count INTEGER NOT NULL DEFAULT 0,
+        estimated_cost_usd REAL NOT NULL DEFAULT 0,
+        unpriced_call_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (day, provider_id, model_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS provider_quota_policy (
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL DEFAULT '*',
+        daily_token_limit INTEGER,
+        input_per_million_usd REAL,
+        output_per_million_usd REAL,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (provider_id, model_id)
       )
@@ -298,6 +345,118 @@ export class ProviderCore {
     });
   }
 
+  private lookupPrice(providerId: string, modelId: string): { inputPerMillionUsd: number; outputPerMillionUsd: number } | null {
+    const row = this.usageDb.prepare(
+      `SELECT model_id, input_per_million_usd, output_per_million_usd FROM provider_quota_policy
+       WHERE provider_id = ? AND model_id IN (?, '*') ORDER BY CASE WHEN model_id = '*' THEN 1 ELSE 0 END LIMIT 1`,
+    ).get(providerId, modelId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const inPrice = row.input_per_million_usd;
+    const outPrice = row.output_per_million_usd;
+    if (typeof inPrice !== 'number' || !Number.isFinite(inPrice) || inPrice < 0) return null;
+    if (typeof outPrice !== 'number' || !Number.isFinite(outPrice) || outPrice < 0) return null;
+    return { inputPerMillionUsd: inPrice, outputPerMillionUsd: outPrice };
+  }
+
+  /** Configure explicit daily token quota and/or explicit USD-per-million-token prices. Persisted in usage SQLite DB. */
+  setProviderQuotaPolicy(providerId: string, spec: ProviderQuotaPolicySpec): void {
+    const pid = String(providerId || '').trim();
+    if (!pid) throw new PigException('PIG_INVALID_ARGUMENT', 'providerId required for quota policy', { retryable: false });
+    const modelId = String(spec.modelId || '*').trim() || '*';
+    const dailyLimit = spec.dailyTokenLimit === undefined || spec.dailyTokenLimit === null ? null : Number(spec.dailyTokenLimit);
+    if (dailyLimit !== null && (!Number.isFinite(dailyLimit) || dailyLimit < 0)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'dailyTokenLimit must be non-negative or null', { retryable: false });
+    }
+    for (const [k, v] of [['inputPerMillionUsd', spec.inputPerMillionUsd], ['outputPerMillionUsd', spec.outputPerMillionUsd]] as const) {
+      if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
+        throw new PigException('PIG_INVALID_ARGUMENT', `${k} must be a non-negative finite number`, { retryable: false });
+      }
+    }
+    const existing = this.usageDb.prepare('SELECT input_per_million_usd, output_per_million_usd FROM provider_quota_policy WHERE provider_id = ? AND model_id = ?').get(pid, modelId) as Record<string, unknown> | undefined;
+    const inPrice = spec.inputPerMillionUsd !== undefined ? spec.inputPerMillionUsd : (existing && typeof existing.input_per_million_usd === 'number' ? existing.input_per_million_usd : null);
+    const outPrice = spec.outputPerMillionUsd !== undefined ? spec.outputPerMillionUsd : (existing && typeof existing.output_per_million_usd === 'number' ? existing.output_per_million_usd : null);
+    this.usageDb.prepare(
+      `INSERT INTO provider_quota_policy (provider_id, model_id, daily_token_limit, input_per_million_usd, output_per_million_usd, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(provider_id, model_id) DO UPDATE SET
+         daily_token_limit = excluded.daily_token_limit,
+         input_per_million_usd = excluded.input_per_million_usd,
+         output_per_million_usd = excluded.output_per_million_usd,
+         updated_at = excluded.updated_at`,
+    ).run(pid, modelId, dailyLimit, inPrice, outPrice, new Date().toISOString());
+  }
+
+  private resolveProviderWideQuotaLimit(providerId: string): number | null {
+    const star = this.usageDb.prepare("SELECT daily_token_limit FROM provider_quota_policy WHERE provider_id = ? AND model_id = '*'").get(providerId) as Record<string, unknown> | undefined;
+    if (star && typeof star.daily_token_limit === 'number') return star.daily_token_limit;
+    return null;
+  }
+
+  private dailyUsedTokens(providerId: string, modelId: string | undefined, day: string): number {
+    if (modelId) {
+      const r = this.usageDb.prepare('SELECT COALESCE(SUM(total_tokens), 0) AS t FROM provider_daily_usage WHERE day = ? AND provider_id = ? AND model_id = ?').get(day, providerId, modelId) as Record<string, unknown>;
+      return Number(r?.t ?? 0);
+    }
+    const r = this.usageDb.prepare('SELECT COALESCE(SUM(total_tokens), 0) AS t FROM provider_daily_usage WHERE day = ? AND provider_id = ?').get(day, providerId) as Record<string, unknown>;
+    return Number(r?.t ?? 0);
+  }
+
+  /** Check daily token quota status for a candidate (UTC day bucket). */
+  getProviderDailyQuotaStatus(providerId: string, modelId?: string): { exceeded: boolean; usedTokens: number; dailyTokenLimit: number | null; day: string } {
+    const day = new Date().toISOString().slice(0, 10);
+    // Model-specific quota row (with non-null limit) counts only that model's tokens; otherwise provider '*' limit sums provider tokens.
+    const exactRow = modelId
+      ? (this.usageDb.prepare('SELECT daily_token_limit FROM provider_quota_policy WHERE provider_id = ? AND model_id = ?').get(providerId, modelId) as Record<string, unknown> | undefined)
+      : undefined;
+    if (exactRow && typeof exactRow.daily_token_limit === 'number') {
+      const used = this.dailyUsedTokens(providerId, modelId, day);
+      return { exceeded: used >= exactRow.daily_token_limit, usedTokens: used, dailyTokenLimit: exactRow.daily_token_limit, day };
+    }
+    const used = this.dailyUsedTokens(providerId, undefined, day);
+    const limit = this.resolveProviderWideQuotaLimit(providerId);
+    return { exceeded: limit !== null && used >= limit, usedTokens: used, dailyTokenLimit: limit, day };
+  }
+
+  /** Cost & quota ledger rows; estimatedCostUsd is null (never fake $0) when every call lacked explicit prices. */
+  getProviderQuotaLedger(opts?: { providerId?: string; day?: string }): ProviderQuotaLedgerRow[] {
+    const clauses: string[] = [];
+    const args: string[] = [];
+    if (opts?.day) { clauses.push('day = ?'); args.push(opts.day); }
+    if (opts?.providerId) { clauses.push('provider_id = ?'); args.push(opts.providerId); }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.usageDb.prepare(`SELECT * FROM provider_daily_usage ${where} ORDER BY day, provider_id, model_id`).all(...args) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      const day = String(r.day);
+      const providerId = String(r.provider_id);
+      const modelId = String(r.model_id);
+      const callCount = Number(r.call_count ?? 0);
+      const unpriced = Number(r.unpriced_call_count ?? 0);
+      const total = Number(r.total_tokens ?? 0);
+      const status = this.getProviderDailyQuotaStatus(providerId, modelId);
+      const limit = status.dailyTokenLimit;
+      return {
+        day,
+        providerId,
+        modelId,
+        promptTokens: Number(r.prompt_tokens ?? 0),
+        completionTokens: Number(r.completion_tokens ?? 0),
+        totalTokens: total,
+        callCount,
+        dailyTokenLimit: limit,
+        remainingDailyTokens: limit !== null ? Math.max(0, limit - status.usedTokens) : null,
+        estimatedCostUsd: unpriced === callCount && callCount > 0 ? null : Number(r.estimated_cost_usd ?? 0),
+        costStatus: callCount === 0 ? 'no_calls' : unpriced === 0 ? 'priced' : unpriced === callCount ? 'unknown_price' : 'partial_unknown_price',
+        unpricedCallCount: unpriced,
+      };
+    });
+  }
+
+  private unitPriceForRanking(providerId: string, modelId: string): number | null {
+    const p = this.lookupPrice(providerId, modelId);
+    if (!p) return null;
+    return (p.inputPerMillionUsd + p.outputPerMillionUsd) / 2;
+  }
+
   getUsageSummary(opts?: { providerId?: string }): ProviderUsageRow {
     const rows = this.getTokenUsage(opts);
     let p = 0, c = 0, t = 0, n = 0;
@@ -322,6 +481,7 @@ export class ProviderCore {
       const prompt = Math.max(0, num('prompt_tokens', 'input_tokens', 'promptTokens') ?? 0);
       const completion = Math.max(0, num('completion_tokens', 'output_tokens', 'completionTokens') ?? 0);
       const total = Math.max(0, num('total_tokens', 'totalTokens') ?? (prompt + completion));
+      const nowIso = new Date().toISOString();
       this.usageDb.prepare(
         `INSERT INTO provider_usage (provider_id, model_id, prompt_tokens, completion_tokens, total_tokens, call_count, updated_at)
          VALUES (?, ?, ?, ?, ?, 1, ?)
@@ -331,7 +491,25 @@ export class ProviderCore {
            total_tokens = total_tokens + excluded.total_tokens,
            call_count = call_count + 1,
            updated_at = excluded.updated_at`,
-      ).run(providerId, modelId, prompt, completion, total, new Date().toISOString());
+      ).run(providerId, modelId, prompt, completion, total, nowIso);
+
+      // Daily quota/cost ledger: cost added ONLY when explicit input+output prices are both configured.
+      const pricing = this.lookupPrice(providerId, modelId);
+      const hasPrice = pricing !== null;
+      const callCost = hasPrice ? (prompt * pricing.inputPerMillionUsd + completion * pricing.outputPerMillionUsd) / 1_000_000 : 0;
+      const day = nowIso.slice(0, 10);
+      this.usageDb.prepare(
+        `INSERT INTO provider_daily_usage (day, provider_id, model_id, prompt_tokens, completion_tokens, total_tokens, call_count, estimated_cost_usd, unpriced_call_count, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+         ON CONFLICT(day, provider_id, model_id) DO UPDATE SET
+           prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+           completion_tokens = completion_tokens + excluded.completion_tokens,
+           total_tokens = total_tokens + excluded.total_tokens,
+           call_count = call_count + 1,
+           estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
+           unpriced_call_count = unpriced_call_count + excluded.unpriced_call_count,
+           updated_at = excluded.updated_at`,
+      ).run(day, providerId, modelId, prompt, completion, total, callCost, hasPrice ? 0 : 1, nowIso);
     } catch {
       // Token ledger accounting never blocks model responses.
     }
@@ -568,6 +746,7 @@ export class ProviderCore {
       ...(req.modelId !== undefined ? { modelId: req.modelId } : {}),
       ...(req.dataFlow !== undefined ? { dataFlow: req.dataFlow } : {}),
       ...(req.preferOwned !== undefined ? { preferOwned: req.preferOwned } : {}),
+      ...(req.optimizeCost !== undefined ? { optimizeCost: req.optimizeCost } : {}),
     });
 
     let lastCause: unknown;
@@ -657,6 +836,7 @@ export class ProviderCore {
       ...(req.modelId !== undefined ? { modelId: req.modelId } : {}),
       ...(req.dataFlow !== undefined ? { dataFlow: req.dataFlow } : {}),
       ...(req.preferOwned !== undefined ? { preferOwned: req.preferOwned } : {}),
+      ...(req.optimizeCost !== undefined ? { optimizeCost: req.optimizeCost } : {}),
     });
 
     let lastCause: unknown;
@@ -961,15 +1141,35 @@ export class ProviderCore {
       });
     }
 
+    // Daily token quota filter (skip exhausted providers so failover can pick another provider).
+    const quotaHealthy = healthy.filter(({ target }) => !this.getProviderDailyQuotaStatus(target.providerId, target.modelId).exceeded);
+    if (quotaHealthy.length === 0) {
+      throw new PigException('PIG_RESOURCE_EXHAUSTED', '所有可用模型 Provider 均已达到配置的当日 token 配额上限', {
+        retryable: true,
+        details: { reason: 'provider_daily_token_quota_exceeded' },
+      });
+    }
+
     if (opts.preferOwned ?? this.preferOwnedDefault) {
-      healthy.sort((a, b) =>
+      quotaHealthy.sort((a, b) =>
         internetOffline
           ? Number(b.target.deployment === 'local') - Number(a.target.deployment === 'local') ||
             Number(b.target.isOwnedNode) - Number(a.target.isOwnedNode)
           : Number(b.target.isOwnedNode) - Number(a.target.isOwnedNode),
       );
     }
-    return healthy;
+    if (opts.optimizeCost === true) {
+      // Explicit opt-in cost sort: known explicit unit prices first ascending; unknown-price providers ranked last (never guessed cheap).
+      quotaHealthy.sort((a, b) => {
+        const pa = this.unitPriceForRanking(a.target.providerId, a.target.modelId);
+        const pb = this.unitPriceForRanking(b.target.providerId, b.target.modelId);
+        if (pa === null && pb === null) return 0;
+        if (pa === null) return 1;
+        if (pb === null) return -1;
+        return pa - pb;
+      });
+    }
+    return quotaHealthy;
   }
 
   private markCircuitFailure(providerId: string, reason?: string): void {

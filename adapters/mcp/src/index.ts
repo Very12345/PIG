@@ -31,3 +31,5 @@ export type {
   McpOAuth21ProviderOptions,
   OAuthProviderStorageHooks,
 } from './official-client.js';
+export { VaultOAuthStorage } from './oauth-vault-storage.js';
+export type { OAuthSecretVault } from './oauth-vault-storage.js';

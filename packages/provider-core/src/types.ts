@@ -88,6 +88,8 @@ export interface CompleteRequest {
   timeoutMs?: number;
   signal?: AbortSignal;
   preferOwned?: boolean;
+  /** When true, rank candidates with explicit known prices before unpriced ones (never fabricate prices). */
+  optimizeCost?: boolean;
 }
 
 export interface CompleteResponse {
