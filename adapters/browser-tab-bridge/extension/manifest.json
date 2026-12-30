@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "PIG Tab Share Bridge (Explicit Tab Grant)",
+  "version": "0.1.0",
+  "description": "Share ONLY the user-selected browser tab with a local PIG bridge under tabId + origin + TTL + token binding. Never exports cookies.",
+  "permissions": ["activeTab", "scripting", "tabs"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

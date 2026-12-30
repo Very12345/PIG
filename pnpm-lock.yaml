@@ -322,6 +322,12 @@ importers:
         specifier: 1.66.1
         version: 1.66.1
 
+  adapters/browser-tab-bridge:
+    dependencies:
+      '@pig/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
+
   adapters/mcp:
     dependencies:
       '@modelcontextprotocol/sdk':

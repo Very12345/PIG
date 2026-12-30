@@ -24,6 +24,8 @@ export { AnalysisCore } from './analysis-core.js';
 export { PetOrchestrator, CameraManager } from './pet-camera-core.js';
 export * from './scenarios.js';
 export * from './audio-capture.js';
+export * from './matrix-acceptance.js';
+export * from './fault-injection-probes.js';
 
 // Official Core / extension exports (2026-12-25 Core gap completion pass)
 export * from './chat-core.js';

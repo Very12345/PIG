@@ -17,6 +17,7 @@ import { SqliteDb } from '@pig/storage';
 import { makePinnedRef } from '@pig/data-core';
 import { defaultDeliveryClass } from './capability.js';
 import { computeMatrixAcceptance } from './matrix-acceptance.js';
+import { runOfflineAndRecoveryFaultProbes } from './fault-injection-probes.js';
 
 export interface ScenarioBridgeEngineOptions {
   runtime: any;
@@ -1640,6 +1641,9 @@ export class ScenarioBridgeEngine {
         policyAuditCount = Number(db.prepare('SELECT COUNT(*) AS c FROM audit_log WHERE ts >= ?').get(startedIso)?.c || 0);
       }
     } catch { /* audit count probe best-effort */ }
+    const faultEvidence = (input as Record<string, any> | undefined)?.runFaultProbes === true
+      ? await runOfflineAndRecoveryFaultProbes({ scenarioId: sid })
+      : undefined;
     const matrixAcceptance = computeMatrixAcceptance({
       scenarioId: sid,
       status,
@@ -1652,6 +1656,7 @@ export class ScenarioBridgeEngine {
       mockUsed: [...active.mockSet],
       nonFullReasons: [...active.nonFullReasons],
       policyAuditCount,
+      ...(faultEvidence ? { faultEvidence } : {}),
     });
 
     // 独立 SQLite 持久化

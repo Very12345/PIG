@@ -33,6 +33,38 @@ export interface MatrixAcceptanceSummary {
   note: string;
 }
 
+export interface FaultInjectionEvidence {
+  scenarioId: number;
+  method: 'fault_injection' | 'simulated' | 'fixture';
+  passed: boolean;
+  verifiedAtMs: number;
+  checks: Array<{ name: string; ok: boolean; detail?: string }>;
+  summary?: string;
+}
+
+function evalFaultEvidence(
+  ev: FaultInjectionEvidence | undefined,
+  expectedScenarioId: number,
+  itemKey: 'offlineDegradation' | 'energyBudget' | 'recovery',
+): { status: MatrixItemStatus; evidence?: string; reason?: string } | null {
+  if (!ev) return null;
+  const fresh = Number.isFinite(ev.verifiedAtMs) && Math.abs(Date.now() - ev.verifiedAtMs) <= 30 * 60_000;
+  const checksOk = Array.isArray(ev.checks) && ev.checks.length >= 2 && ev.checks.every((c) => c && c.ok === true);
+  const energyCheckPresent = itemKey !== 'energyBudget' || (Array.isArray(ev.checks) && ev.checks.some((c) => /low_battery|battery|soc/i.test(String(c.name))));
+  const ok = ev.method === 'fault_injection' && ev.passed === true && ev.scenarioId === expectedScenarioId && fresh && checksOk && energyCheckPresent;
+  if (ok) {
+    const names = ev.checks.map((c) => c.name).join(', ');
+    return {
+      status: 'verified',
+      evidence: `真实故障注入探针通过（method=fault_injection, scenarioId=${ev.scenarioId}, checks=[${names}]）：${ev.summary || '全部注入检查通过'}`.slice(0, 500),
+    };
+  }
+  return {
+    status: 'unverified',
+    reason: `故障注入证据未达 verified 标准（passed=${ev.passed}, method=${ev.method}, scenarioMatch=${ev.scenarioId === expectedScenarioId}, fresh=${fresh}, checksOk=${checksOk}）`,
+  };
+}
+
 export function computeMatrixAcceptance(input: {
   scenarioId: number;
   status: string;
@@ -45,6 +77,11 @@ export function computeMatrixAcceptance(input: {
   mockUsed: string[];
   nonFullReasons: string[];
   policyAuditCount: number;
+  faultEvidence?: {
+    offlineDegradation?: FaultInjectionEvidence;
+    energyBudget?: FaultInjectionEvidence;
+    recovery?: FaultInjectionEvidence;
+  };
 }): MatrixAcceptanceSummary {
   const items: MatrixAcceptanceItem[] = [];
   const hasMock = input.mockUsed.length > 0 || input.stepsTrace.some((s) => s.mockOrFixture === true);
@@ -105,22 +142,31 @@ export function computeMatrixAcceptance(input: {
     status: input.status === 'succeeded' && input.bridgeMode === 'autonomous_full' ? 'verified' : hasMock && input.status === 'succeeded' ? 'fixture' : 'partial',
     ...(input.bridgeMode === 'autonomous_full' && input.status === 'succeeded' ? { evidence: 'bridgeMode=autonomous_full 且 status=succeeded' } : { reason: `status=${input.status} bridgeMode=${input.bridgeMode}` }),
   });
-  items.push({
-    key: 'offlineDegradation', label: '离线降级',
-    status: 'unverified',
-    reason: '本次为单环境运行，未执行 Internet Offline（断外网）/ Standalone Offline（断网+35%低电）故障注入矩阵回归',
-  });
+  const offlineFault = evalFaultEvidence(input.faultEvidence?.offlineDegradation, input.scenarioId, 'offlineDegradation');
+  items.push(offlineFault
+    ? { key: 'offlineDegradation', label: '离线降级', ...offlineFault }
+    : {
+        key: 'offlineDegradation', label: '离线降级',
+        status: 'unverified',
+        reason: '本次为单环境运行，未执行 Internet Offline（断外网）/ Standalone Offline（断网+35%低电）故障注入矩阵回归',
+      });
   const hasEnergyPreflight = input.stepsTrace.some((s) => /preflight|energy|power/i.test(String(s.capabilityId || '') + ' ' + String(s.outputSummary || '')));
-  items.push({
-    key: 'energyBudget', label: '能源预算',
-    status: hasEnergyPreflight ? 'partial' : 'unverified',
-    reason: hasEnergyPreflight ? '仅经过启动预检/电源快照检查，未做 35% 低电预算扣减与三步离线能源矩阵验证' : '未在 trace 中核验到本次能源预算账本扣减与低电验证记录',
-  });
-  items.push({
-    key: 'recovery', label: '恢复机制',
-    status: 'unverified',
-    reason: '本次未执行外部依赖故障注入（Connector 超时/登录过期/页面结构变更）以验证恢复不丢数据、不重复外发',
-  });
+  const energyFault = evalFaultEvidence(input.faultEvidence?.energyBudget, input.scenarioId, 'energyBudget');
+  items.push(energyFault
+    ? { key: 'energyBudget', label: '能源预算', ...energyFault }
+    : {
+        key: 'energyBudget', label: '能源预算',
+        status: hasEnergyPreflight ? 'partial' : 'unverified',
+        reason: hasEnergyPreflight ? '仅经过启动预检/电源快照检查，未做 35% 低电预算扣减与三步离线能源矩阵验证' : '未在 trace 中核验到本次能源预算账本扣减与低电验证记录',
+      });
+  const recoveryFault = evalFaultEvidence(input.faultEvidence?.recovery, input.scenarioId, 'recovery');
+  items.push(recoveryFault
+    ? { key: 'recovery', label: '恢复机制', ...recoveryFault }
+    : {
+        key: 'recovery', label: '恢复机制',
+        status: 'unverified',
+        reason: '本次未执行外部依赖故障注入（Connector 超时/登录过期/页面结构变更）以验证恢复不丢数据、不重复外发',
+      });
   const verifiedBeforeLast = items.filter(i => i.status === 'verified').length;
   const lastOk = verifiedBeforeLast === 11 && evidenceComplete;
   items.push({
