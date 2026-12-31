@@ -27,6 +27,17 @@ export const CodeExecInputSchema = z
     networkPolicy: z.enum(['deny', 'allowlist', 'unrestricted']).optional(),
     networkAllowlist: z.array(z.string()).optional(),
     memoryLimitMb: z.number().int().positive().max(8192).optional(),
+    /** Python POSIX rlimits applied via stdlib resource.setrlimit before user code runs; fail-closed off POSIX. */
+    resourceLimits: z
+      .object({
+        maxMemoryBytes: z.number().int().min(64 * 1024 * 1024).max(1_099_511_627_776).optional(),
+        maxCpuSeconds: z.number().int().min(1).max(3600).optional(),
+        maxFileSizeBytes: z.number().int().min(1024).max(1_099_511_627_776).optional(),
+        maxOpenFiles: z.number().int().min(32).max(1_048_576).optional(),
+      })
+      .strict()
+      .refine((o) => Object.keys(o).length > 0, { message: "resourceLimits must specify at least one limit" })
+      .optional(),
   })
   .refine((v) => (v.code !== undefined) !== (v.scriptPath !== undefined), {
     message: 'exactly one of code or scriptPath must be provided',
@@ -166,6 +177,27 @@ function pythonSandboxRunnerSource(policy: 'deny' | 'allowlist', allowlist: stri
     '    import os, sys, tokenize, types',
     '    if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(line_buffering=True)',
     '    if hasattr(sys.stderr, "reconfigure"): sys.stderr.reconfigure(line_buffering=True)',
+    '    _pig_rlimits_raw = os.environ.pop("PIG_PY_SANDBOX_RLIMITS", "")',
+    '    if _pig_rlimits_raw:',
+    '        import json as _pig_json',
+    '        try:',
+    '            import resource as _pig_resource',
+    '        except ImportError:',
+    '            sys.stderr.write("PIG_RESOURCE_LIMIT_UNSUPPORTED: python resource module unavailable")',
+    '            raise SystemExit(86)',
+    '        _pig_spec = _pig_json.loads(_pig_rlimits_raw)',
+    '        def _pig_set_rlimit(key, res_name):',
+    '            val = _pig_spec.get(key)',
+    '            if val is None: return',
+    '            res = getattr(_pig_resource, res_name, None)',
+    '            if res is None:',
+    '                sys.stderr.write("PIG_RESOURCE_LIMIT_UNSUPPORTED: " + res_name + " unsupported")',
+    '                raise SystemExit(86)',
+    '            _pig_resource.setrlimit(res, (int(val), int(val)))',
+    '        _pig_set_rlimit("maxOpenFiles", "RLIMIT_NOFILE")',
+    '        _pig_set_rlimit("maxCpuSeconds", "RLIMIT_CPU")',
+    '        _pig_set_rlimit("maxFileSizeBytes", "RLIMIT_FSIZE")',
+    '        _pig_set_rlimit("maxMemoryBytes", "RLIMIT_AS")',
     '    if len(sys.argv) < 2: raise SystemExit("pig-sandbox-runner: missing script path")',
     '    target = sys.argv[1]',
     '    sys.argv = sys.argv[1:]',
@@ -449,8 +481,17 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
   async run(input: unknown, ctx?: UnitRunContext): Promise<CodeExecOutput> {
     const parsed = this.validateInput(input);
     const startedAt = Date.now();
+    if (parsed.resourceLimits !== undefined) {
+      if (parsed.language !== 'python') {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'resourceLimits (POSIX rlimits) is supported for python code-exec; for Node use memoryLimitMb', { retryable: false });
+      }
+      if (process.platform === 'win32') {
+        throw new PigException('PIG_PLATFORM_UNSUPPORTED', 'Python resourceLimits require POSIX resource.setrlimit; refusing to spawn Python without requested limits on win32', { retryable: false, details: { reason: 'posix_rlimit_requires_posix', platform: process.platform, requested: parsed.resourceLimits } });
+      }
+    }
     const sandboxPath = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-exec-'));
     const env = buildCleanEnv(parsed);
+    const spawnEnv = parsed.resourceLimits ? { ...env, PIG_PY_SANDBOX_RLIMITS: JSON.stringify(parsed.resourceLimits) } : env;
     const maxBytes = parsed.maxOutputBytes;
 
     const networkPolicy = parsed.networkPolicy ?? 'unrestricted';
@@ -506,7 +547,7 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         candidates[0]!.args,
         {
           cwd: sandboxPath,
-          env,
+          env: spawnEnv,
           timeoutMs: parsed.timeoutMs,
           maxOutputBytes: maxBytes,
           signal: ctx?.signal,
@@ -524,7 +565,7 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         const next = candidates[idx]!;
         const fallback = await runSpawnAttempt(next.exe, next.args, {
           cwd: sandboxPath,
-          env,
+          env: spawnEnv,
           timeoutMs: parsed.timeoutMs,
           maxOutputBytes: maxBytes,
           signal: ctx?.signal,
