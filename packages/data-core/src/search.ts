@@ -216,9 +216,10 @@ CREATE TABLE IF NOT EXISTS index_meta(
               const arr = v instanceof Float32Array ? Array.from(v) : Array.isArray(v) ? v : null;
               if (!arr) continue;
               const row = db.raw
-                .prepare('SELECT object_id FROM chunks WHERE chunk_id = ?')
-                .get(chunkIds[i]) as { object_id?: string } | undefined;
-              if (row?.object_id === meta.objectId) {
+                .prepare('SELECT object_id, indexed_version_id FROM chunks WHERE chunk_id = ?')
+                .get(chunkIds[i]) as { object_id?: string; indexed_version_id?: string } | undefined;
+              // Version fence: never let a slow older-version embedding overwrite newer version vectors.
+              if (row?.object_id === meta.objectId && row.indexed_version_id === versionId) {
                 insVec.run(chunkIds[i], meta.objectId, mId, JSON.stringify(arr));
               }
             }

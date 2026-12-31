@@ -347,7 +347,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
    - 非回环 `/mcp`、`/a2a` 强制鉴权，节点签名与手机 Bearer 双轨分流（互信节点跨机调用不再被手机 token 门误拦）；CSRF/Origin 防护与细粒度设备 scope；
    - `read_only` 不再绕过 Policy 与急停；急停拦截代码执行并广播吊销与任务取消；外部工具污点（`paramsContainUntrusted`）触发非只读操作强制审批。
 3. **插件与 Connector 沙箱**：插件脚本、能力与模型入口全部在**独立子进程**执行，主进程不直接 `import` 插件代码；通过白名单 RPC `ctx` 代理服务，跨插件/外部 Vault 秘密读取返回 `PIG_FORBIDDEN`；权限差集审批（未批准不切换现役目录）、版本保留与回滚、属主能力注销保护。非白名单 Connector 强制走 `Tier-P` 子进程宿主与 Host 白名单网络代理。
-4. **Data Core**：`objectId/versionId` 分离、256 桶 Merkle 与签名 Manifest、`epoch` 单写者防脑裂与 pending 重放、Meta-first 同步与 blob SHA-256 校验、Placement/Pin/GC 保护、ACL 只收紧不放大并绑定已认证身份、三路合并与 `conflicted` 不喂普通检索。
+4. **Data Core**：`objectId/versionId` 分离、256 桶 Merkle 与签名 Manifest、`epoch` 单写者防脑裂与 pending 重放、Meta-first 同步与 blob SHA-256 校验、Placement/Pin/GC 保护、ACL 只收紧不放大并绑定已认证身份、三路合并与 `conflicted` 不喂普通检索（F-52 另修复异步嵌入迟到覆盖新版本向量的竞态并为 `SearchCore` 知识命中保留冲突/索引过期/DataFlow 元数据）。
 5. **Memory 与 Context**：`memory_items + memory_ops` 权威、1:1 图谱与 `pending_edges` 诚实降级、来源信任防伪造（非用户自报 `user_stated` 降级 provisional）、五护栏与因果墓碑合并；Context 7 槽预算、真实 `policyGate` 与 DataFlow 门控（`owned_nodes_only`）、redact 各层只输出脱敏文本、不可变 Snapshot。
 6. **Calc / Energy / 离线与工作流**：PowerSnapshot 缺失标 `unknown`、保守区间估算与账本预留、六层优先级与 L2 LLM 排序真实注入、OfflinePreflight 9 项检查与 ADR-0038 Task 票；Workflow 持久状态机、租约续约 fencing、检查点 Pin、外部副作用超时/丢失标 `uncertain` 并暂停等待人工核对（绝不盲重发）；跨机 `compute.code.exec` 真实执行与超时树杀。
 7. **插件生态与场景桥接**：6 个官方插件（speech-suite、feishu、email、ics-calendar、rss-reader、web-clipper）真实协议实现与安全修正；15 个场景在 `/console` 场景 Studio 与 CLI 可统一调度，诚实区分 `autonomous_full` 与替代/夹具模式。

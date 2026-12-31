@@ -94,3 +94,4 @@ jobs:
           tests/w3c-trace-context.test.ts
           tests/account-binding.test.ts
           tests/energy-default-offload.test.ts
+          tests/search-core-knowledge-metadata.test.ts

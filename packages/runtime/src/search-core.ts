@@ -296,6 +296,7 @@ export class SearchCore {
     caller?: unknown;
     allowedPurposes?: string[];
     queryExpand?: boolean;
+    includeConflicted?: boolean;
   }): Promise<{
     results: UnifiedSearchResult[];
     sourcesQueried: string[];
@@ -320,7 +321,7 @@ export class SearchCore {
       queriedSourceIds.add('knowledge');
       const ac = new AbortController();
       tasks.push(this.withTimeout(
-        Promise.resolve(this.dataCore.search({ query: effectiveQuery, caller: opts.caller, limit: 50, signal: ac.signal })),
+        Promise.resolve(this.dataCore.search({ query: effectiveQuery, caller: opts.caller, limit: 50, signal: ac.signal, ...(opts.includeConflicted !== undefined ? { includeConflicted: opts.includeConflicted } : {}) })),
         'knowledge',
         () => ac.abort(),
       )
@@ -336,7 +337,15 @@ export class SearchCore {
               snippet: String(r.snippet || r.text || r.body || ''),
               score: typeof r.score === 'number' ? r.score : 1,
               versionId: r.versionId || r.headVersionId,
-              metadata: { objectId: r.objectId, namespace: r.namespace },
+              metadata: {
+                objectId: r.objectId,
+                namespace: r.namespace,
+                ...(r.conflictStatus !== undefined ? { conflictStatus: r.conflictStatus } : {}),
+                ...(r.conflict ? { conflict: true } : {}),
+                ...(r.conflictWarning !== undefined ? { conflictWarning: r.conflictWarning } : {}),
+                ...(r.stale_index ? { stale_index: true } : {}),
+                ...((r.dataFlow ?? r.meta?.dataFlow ?? r.meta?.attrs?.dataFlow) !== undefined ? { dataFlow: r.dataFlow ?? r.meta?.dataFlow ?? r.meta?.attrs?.dataFlow } : {}),
+              },
             })),
           });
         })
