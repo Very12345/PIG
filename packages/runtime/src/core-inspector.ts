@@ -79,14 +79,17 @@ async function safeAsync<T>(fn: () => Promise<T> | T, fallback: T): Promise<T> {
   try { return await fn(); } catch { return fallback; }
 }
 
-function redactConfig(value: any, depth = 0): any {
+export function redactConfig(value: any, depth = 0): any {
   if (depth > 5 || value === null || value === undefined) return value ?? null;
   if (Array.isArray(value)) return value.map((v) => redactConfig(v, depth + 1));
   if (typeof value !== 'object') return value;
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (/apikey|secret|token|password|credential|privatekey|auth/i.test(k)) out[k] = '[redacted]';
-    else out[k] = redactConfig(v, depth + 1);
+    if (/apikey|secret|token|password|credential|privatekey|auth/i.test(k)) {
+      Object.defineProperty(out, k, { value: '[redacted]', enumerable: true, writable: true, configurable: true });
+    } else {
+      Object.defineProperty(out, k, { value: redactConfig(v, depth + 1), enumerable: true, writable: true, configurable: true });
+    }
   }
   return out;
 }

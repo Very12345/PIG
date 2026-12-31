@@ -265,12 +265,14 @@ function isPrivateHostname(hostname: string): boolean {
   return false;
 }
 
-function reviveJsonBuffers(v: any): any {
+export function reviveJsonBuffers(v: any): any {
   if (!v || typeof v !== 'object') return v;
   if (v.type === 'Buffer' && Array.isArray(v.data)) return Buffer.from(v.data);
   if (Array.isArray(v)) return v.map(reviveJsonBuffers);
   const out: Record<string, any> = {};
-  for (const [k, val] of Object.entries(v)) out[k] = reviveJsonBuffers(val);
+  for (const [k, val] of Object.entries(v)) {
+    Object.defineProperty(out, k, { value: reviveJsonBuffers(val), enumerable: true, writable: true, configurable: true });
+  }
   return out;
 }
 

@@ -40,7 +40,7 @@ export function stripPlaintextSecrets(value: unknown): unknown {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const kn = k.replace(/[-_\s]/g, '').toLowerCase();
       if (['apikey', 'secret', 'password', 'token', 'privatekeypem', 'privatekey', 'authorization', 'accesstoken'].includes(kn) || kn.includes('password')) continue;
-      out[k] = stripPlaintextSecrets(v);
+      Object.defineProperty(out, k, { value: stripPlaintextSecrets(v), enumerable: true, writable: true, configurable: true });
     }
     return out;
   }

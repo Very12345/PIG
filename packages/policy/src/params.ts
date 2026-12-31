@@ -83,7 +83,8 @@ export function normalizeParamsInternal(params: unknown, opts?: NormalizeParamsO
       const v = src[k];
       if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
       const nk = k.normalize('NFC');
-      out[nk] = normalizeParamsInternal(v, opts, k);
+      // Safe own data property definition: never let "__proto__" mutate prototype and disappear from canonical JSON hash
+      Object.defineProperty(out, nk, { value: normalizeParamsInternal(v, opts, k), enumerable: true, writable: true, configurable: true });
     }
     return out;
   }
@@ -113,23 +114,24 @@ export function buildCedarContext(input?: Record<string, unknown>): Record<strin
   if (!input) return out;
   for (const [k, v] of Object.entries(input)) {
     if (v === undefined || v === null) continue;
+    const define = (val: unknown) => Object.defineProperty(out, k, { value: val, enumerable: true, writable: true, configurable: true });
     if (typeof v === 'number') {
-      if (Number.isFinite(v)) out[k] = Math.round(v);
+      if (Number.isFinite(v)) define(Math.round(v));
       continue;
     }
     if (typeof v === 'boolean' || typeof v === 'string') {
-      out[k] = v;
+      define(v);
       continue;
     }
     if (Array.isArray(v)) {
       if (v.every((x) => typeof x === 'string' || typeof x === 'boolean' || typeof x === 'number')) {
-        out[k] = v.map((x) => (typeof x === 'number' ? Math.round(x) : x));
+        define(v.map((x) => (typeof x === 'number' ? Math.round(x) : x)));
       }
       continue;
     }
     if (KNOWN_NUMERIC_KEYS.has(k)) {
       // Non-numeric supplied for a numeric field: preserve it so Cedar fails closed on type mismatch.
-      out[k] = String(v);
+      define(String(v));
     }
   }
   return out;

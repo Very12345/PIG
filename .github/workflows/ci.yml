@@ -109,3 +109,4 @@ jobs:
           tests/deployment-policy-data-replicas.test.ts
           tests/display-peer-relay.test.ts
           tests/template-and-ipc-prototype-safety.test.ts
+          tests/sanitizer-permit-proto-pollution.test.ts
