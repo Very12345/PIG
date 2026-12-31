@@ -135,11 +135,55 @@ export function buildExternalCliArgs(
   }
   if (binName === 'opencode') {
     const args = ['run', '--format', 'json'];
+    // Official `opencode run --help`: --agent selects built-in agent (plan = read-only planning agent); never add --auto.
+    if (!input.allowWrite) args.push('--agent', 'plan');
     if (input.sessionId) args.push('--session', input.sessionId);
     args.push(input.prompt);
     return args;
   }
+  if (binName === 'kimi') {
+    // Verified `kimi --help`: --plan starts plan mode, --session resumes session, -p runs one prompt non-interactively.
+    const args: string[] = [];
+    if (!input.allowWrite) args.push('--plan');
+    if (input.sessionId) args.push('--session', input.sessionId);
+    args.push('-p', input.prompt);
+    return args;
+  }
   return ['-p', input.prompt];
+}
+
+/** Child environment overrides for CLI invocations: OpenCode read-only hard permission rules via OPENCODE_CONFIG_CONTENT. */
+export function buildExternalCliEnv(
+  binName: string,
+  input: { allowWrite: boolean },
+  baseEnv?: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...(baseEnv ?? buildSafeChildEnv()) };
+  if (binName === 'opencode' && input.allowWrite !== true) {
+    let existing: Record<string, unknown> = {};
+    const raw = env.OPENCODE_CONFIG_CONTENT;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed as Record<string, unknown>;
+      } catch { /* ignore malformed ambient inline config; write clean deny config */ }
+    }
+    const prevPerm = existing.permission && typeof existing.permission === 'object' && !Array.isArray(existing.permission)
+      ? existing.permission as Record<string, unknown>
+      : {};
+    // Deny rules placed last so they override ambient/user config allow rules (verified via `opencode agent list`).
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      ...existing,
+      permission: {
+        ...prevPerm,
+        edit: 'deny',
+        bash: 'deny',
+        webfetch: 'deny',
+        task: 'deny',
+      },
+    });
+  }
+  return env;
 }
 
 export class ExternalAgentBridge {
@@ -584,7 +628,7 @@ export class ExternalAgentBridge {
       try {
         proc = spawn(bin.file, fullArgs, {
           cwd: input.cwd,
-          env: buildSafeChildEnv(),
+          env: buildExternalCliEnv(binName, input, buildSafeChildEnv()),
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
           shell: false,

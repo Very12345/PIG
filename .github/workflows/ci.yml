@@ -107,6 +107,7 @@ jobs:
           tests/plugin-platform-requirements-gate.test.ts
           tests/memory-pending-reextract-runtime.test.ts
           tests/memory-pending-acl-restricted.test.ts
+          tests/external-agent-cli-readonly.test.ts
           tests/http-all-routes-live.test.ts
           tests/protocol-adapters-http.test.ts
           tests/p3-core-inspector-config.test.ts
