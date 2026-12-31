@@ -1073,6 +1073,17 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, ...out, mode: e.getMode() });
         return;
       }
+      if (method === 'GET' && pathname === '/v1/deployment-policy') {
+        sendJson(res, 200, { ok: true, policy: runtime.getDeploymentPolicy() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/deployment-policy') {
+        const body = await readJsonBody(req);
+        const policy = runtime.setDeploymentPolicy(body);
+        sendJson(res, 200, { ok: true, policy });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/v1/energy/autonomy-ladder') {
         sendJson(res, 200, { ok: true, ...runtime.getEnergyAutonomyStatus() });
         return;

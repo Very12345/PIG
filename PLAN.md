@@ -60,7 +60,7 @@ PIG 不追求：万能单一 Agent；所有设备安装完整系统；所有设�
 | Package Manager / Plugin Registry | 负责包验签、版本、依赖 lock、原子切换、权限差集与回滚的横向设施 |
 
 ### 2.2 四种协作/部署模式与部署策略
-- 支持 **Standalone（单机）**、**Local Grid（局域网自有节点）**、**Federated（可信多节点）**、**Replicated（多副本数据/状态）** 等部署形态；`Deployment Policy` 决定各 Core 实例、默认安装 Unit 与模型文件、数据副本数、自动安装白名单与能源策略。默认预装模板只是部署配置，不是架构禁令。
+- 支持 **Standalone（单机）**、**Local Grid（局域网自有节点）**、**Federated（可信多节点）**、**Replicated（多副本数据/状态）** 等部署形态；`Deployment Policy` 决定各 Core 实例、默认安装 Unit 与模型文件、数据副本数、自动安装白名单与能源策略（F-41 已提供 `deployment-policy.ts` Zod 模型、四种模式预设、不变量与 ADR-0040 垂类模型白名单校验、SQLite 持久化、`energyPolicy.reservePercent` 真实联动与 `isCoreEnabledInPolicy`/`evaluateAutoInstallPermission` 决策函数及 `GET/POST /v1/deployment-policy` 接口）。默认预装模板只是部署配置，不是架构禁令。**诚实边界**：`defaultUnitIds`/`defaultModelIds` 目前是声明与校验字段，按策略自动安装 Unit/模型文件、按策略启停 Core 实例的自动编排执行器尚未接入（不声称策略已自动改部署拓扑）。
 
 ### 2.3 18 个 Core 定稿职责表（v1.3 §4.1 合并定稿）
 | # | Core | 领域职责 | 明确不管的事 | 初期部署形态 |

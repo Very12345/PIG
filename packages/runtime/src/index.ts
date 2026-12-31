@@ -38,6 +38,17 @@ export {
   validateUnitPlatformRequirements,
 } from './platform-profile.js';
 export type { PlatformProfile, UnitPlatformRequirements } from './platform-profile.js';
+export {
+  DeploymentModeSchema,
+  DeploymentPolicySchema,
+  KNOWN_CORE_IDS,
+  getDefaultDeploymentPolicy,
+  resolveDeploymentPolicy,
+  isAllowedVerticalModelId,
+  isCoreEnabledInPolicy,
+  evaluateAutoInstallPermission,
+} from './deployment-policy.js';
+export type { DeploymentMode, DeploymentPolicy } from './deployment-policy.js';
 export { EnergyOffloadCoordinator } from './energy-offload.js';
 export type { EnergyOffloadCoordinatorOptions, EnergyOffloadStepReport } from './energy-offload.js';
 export type { EnergyAutonomyOptions, EnergyAutonomyThresholds, EnergyLadderLevel } from './energy-autonomy.js';

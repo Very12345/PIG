@@ -42,6 +42,8 @@ import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 import { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
 import { EnergyAutonomyController } from './energy-autonomy.js';
+import { getDefaultDeploymentPolicy, resolveDeploymentPolicy } from './deployment-policy.js';
+import type { DeploymentPolicy } from './deployment-policy.js';
 import type { EnergyAutonomyOptions } from './energy-autonomy.js';
 import type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
 import { DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './external-agent/acp-stdio.js';
@@ -1262,6 +1264,34 @@ export class NodeRuntime {
 
   async startBrowserTabBridge(cfg: BrowserTabBridgeStartConfig): Promise<BrowserTabBridgeStatus> {
     return this.getBrowserTabBridgeManager().start(cfg);
+  }
+
+  private deploymentPolicyCache?: DeploymentPolicy;
+
+  getDeploymentPolicy(): DeploymentPolicy {
+    if (this.deploymentPolicyCache) return this.deploymentPolicyCache;
+    try {
+      this.db.raw.exec('CREATE TABLE IF NOT EXISTS deployment_policy_meta (id INTEGER PRIMARY KEY CHECK (id = 1), policy_json TEXT NOT NULL, updated_at TEXT NOT NULL)');
+      const row = this.db.raw.prepare('SELECT policy_json FROM deployment_policy_meta WHERE id = 1').get() as { policy_json?: string } | undefined;
+      if (row?.policy_json) {
+        this.deploymentPolicyCache = resolveDeploymentPolicy(JSON.parse(row.policy_json));
+        return this.deploymentPolicyCache;
+      }
+    } catch { /* fall back to default template if table read fails */ }
+    this.deploymentPolicyCache = getDefaultDeploymentPolicy('standalone');
+    return this.deploymentPolicyCache;
+  }
+
+  setDeploymentPolicy(input: unknown): DeploymentPolicy {
+    // Validate all invariants BEFORE any DB write or EnergyCore mutation (no partial apply on failure).
+    const policy = resolveDeploymentPolicy(input);
+    this.db.raw.exec('CREATE TABLE IF NOT EXISTS deployment_policy_meta (id INTEGER PRIMARY KEY CHECK (id = 1), policy_json TEXT NOT NULL, updated_at TEXT NOT NULL)');
+    this.db.raw.prepare(
+      'INSERT INTO deployment_policy_meta (id, policy_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET policy_json = excluded.policy_json, updated_at = excluded.updated_at',
+    ).run(JSON.stringify(policy), new Date().toISOString());
+    this.energy.reservePercent = policy.energyPolicy.reservePercent;
+    this.deploymentPolicyCache = policy;
+    return policy;
   }
 
   private energyAutonomyController?: EnergyAutonomyController;
