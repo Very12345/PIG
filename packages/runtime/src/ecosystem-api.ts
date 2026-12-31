@@ -109,6 +109,9 @@ export function requiredScopeForRequest(
   if (pathname === '/v1/energy/mode-schedules' || pathname.startsWith('/v1/energy/mode-schedules/')) {
     return m === 'GET' ? 'cores:read' : 'admin';
   }
+  if (pathname === '/v1/mcp/external-servers' || pathname.startsWith('/v1/mcp/external-servers/')) {
+    return m === 'GET' ? 'cores:read' : 'admin';
+  }
   if (pathname === '/v1/chat' || pathname.startsWith('/v1/pet/chat') || pathname.startsWith('/v1/ui/chat')) {
     if (m === 'GET') return 'chat';
     const mode = body && typeof body.mode === 'string' ? body.mode : '';

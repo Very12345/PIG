@@ -953,6 +953,77 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
+      // External MCP server management (F-07 manager exposed over main HTTP with strict field whitelist and no secret echo)
+      if (method === 'GET' && pathname === '/v1/mcp/external-servers') {
+        sendJson(res, 200, { ok: true, servers: runtime.getMcpExternalManager().listServers() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/mcp/external-servers/connect') {
+        const body = await readJsonBody(req);
+        const transport = body.transport === 'stdio' ? 'stdio' : body.transport === 'streamable-http' ? 'streamable-http' : '';
+        if (!transport) throw new PigException('PIG_INVALID_ARGUMENT', "transport must be 'streamable-http' or 'stdio'", { retryable: false });
+        if (transport === 'streamable-http') {
+          let u: URL;
+          try { u = new URL(String(body.url || '').trim()); } catch {
+            throw new PigException('PIG_INVALID_ARGUMENT', 'valid url is required for streamable-http transport', { retryable: false });
+          }
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            throw new PigException('PIG_INVALID_ARGUMENT', 'streamable-http url must use http or https scheme', { retryable: false });
+          }
+        }
+        if (transport === 'stdio' && !String(body.command || '').trim()) {
+          throw new PigException('PIG_INVALID_ARGUMENT', 'command is required for stdio transport', { retryable: false });
+        }
+        const headers: Record<string, string> = {};
+        if (body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
+          for (const [k, v] of Object.entries(body.headers as Record<string, unknown>)) {
+            if (/cookie/i.test(k)) {
+              throw new PigException('PIG_INVALID_ARGUMENT', `header '${k}' is not accepted; use accessToken or OAuth vault credentials`, { retryable: false });
+            }
+            if (typeof v !== 'string') throw new PigException('PIG_INVALID_ARGUMENT', 'header values must be strings', { retryable: false });
+            headers[k] = v.slice(0, 4096);
+          }
+        }
+        const accessToken = body.accessToken !== undefined && body.accessToken !== null ? String(body.accessToken) : undefined;
+        const oauthRaw = body.oauth && typeof body.oauth === 'object' && !Array.isArray(body.oauth) ? (body.oauth as Record<string, unknown>) : undefined;
+        const oauth = oauthRaw
+          ? {
+              ...(oauthRaw.redirectUrl !== undefined ? { redirectUrl: String(oauthRaw.redirectUrl) } : {}),
+              ...(oauthRaw.scope !== undefined ? { scope: String(oauthRaw.scope) } : {}),
+              ...(oauthRaw.clientName !== undefined ? { clientName: String(oauthRaw.clientName) } : {}),
+              ...(oauthRaw.autoLoopback !== undefined ? { autoLoopback: oauthRaw.autoLoopback === true } : {}),
+            }
+          : undefined;
+        try {
+          const info = await runtime.connectExternalMcpServer({
+            serverId: String(body.serverId || '').trim(),
+            transport,
+            ...(body.url !== undefined ? { url: String(body.url) } : {}),
+            ...(body.command !== undefined ? { command: String(body.command) } : {}),
+            ...(Array.isArray(body.args) ? { args: body.args.map(String) } : {}),
+            ...(Object.keys(headers).length ? { headers } : {}),
+            ...(accessToken ? { accessToken } : {}),
+            ...(oauth && Object.keys(oauth).length ? { oauth } : {}),
+            ...(body.timeoutMs !== undefined ? { timeoutMs: Number(body.timeoutMs) } : {}),
+          });
+          sendJson(res, 200, { ok: true, server: info });
+        } catch (err: unknown) {
+          if (err instanceof PigException && err.code === 'PIG_INVALID_ARGUMENT') throw err;
+          let msg = String((err as Error)?.message || err || 'external MCP connect failed');
+          if (accessToken) msg = msg.split(accessToken).join('[redacted]');
+          throw new PigException('PIG_UPSTREAM_ERROR', `External MCP connect failed: ${msg.slice(0, 240)}`, { retryable: true });
+        }
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/mcp/external-servers/disconnect') {
+        const body = await readJsonBody(req);
+        const serverId = String(body.serverId || '').trim();
+        if (!serverId) throw new PigException('PIG_INVALID_ARGUMENT', 'serverId is required', { retryable: false });
+        const disconnected = await runtime.disconnectExternalMcpServer(serverId);
+        sendJson(res, 200, { ok: true, serverId, disconnected });
+        return;
+      }
+
       // Preflight, energy, policy, events
       if (method === 'POST' && pathname === '/v1/preflight') {
         const body = await readJsonBody(req);
