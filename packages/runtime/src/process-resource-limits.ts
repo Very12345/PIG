@@ -117,3 +117,18 @@ export function planUnitProcessResourceLaunch(opts: {
     applied: { heapMb, posixRlimits, mechanism: 'prlimit_exec_wrapper' },
   };
 }
+
+export type ProcessResourceLimits = UnitResourceLimits;
+
+/** Resolve plugin resource limits: explicit option > manifest.resourceLimits > manifest.sandbox.resourceLimits. */
+export function resolvePluginResourceLimits(
+  manifest?: Record<string, unknown> | null,
+  explicit?: unknown,
+): UnitResourceLimits | undefined {
+  if (explicit !== undefined && explicit !== null) return validateUnitResourceLimits(explicit);
+  const m = manifest ?? {};
+  if (m.resourceLimits !== undefined && m.resourceLimits !== null) return validateUnitResourceLimits(m.resourceLimits);
+  const sb = m.sandbox && typeof m.sandbox === "object" && !Array.isArray(m.sandbox) ? (m.sandbox as Record<string, unknown>) : undefined;
+  if (sb && sb.resourceLimits !== undefined && sb.resourceLimits !== null) return validateUnitResourceLimits(sb.resourceLimits);
+  return undefined;
+}

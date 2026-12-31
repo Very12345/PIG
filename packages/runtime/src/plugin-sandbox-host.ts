@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PigException } from '@pig/contract';
+import { validateUnitResourceLimits, planUnitProcessResourceLaunch } from './process-resource-limits.js';
+import type { UnitResourceLimits, UnitProcessLaunchPlan } from './process-resource-limits.js';
 
 export interface PluginHostServiceSurface {
   namespaces: Record<string, string[]>;
@@ -31,6 +33,8 @@ export interface PluginSandboxHostOptions {
   serviceSurface: PluginHostServiceSurface;
   defaultTimeoutMs?: number;
   env?: Record<string, string>;
+  /** Optional V8 heap / POSIX rlimit resource limits (default keeps --max-old-space-size=512, no prlimit). */
+  resourceLimits?: UnitResourceLimits;
   onServiceCall: (
     namespace: string,
     method: string,
@@ -187,6 +191,8 @@ export class PluginSandboxHost {
 
   private readonly opts: PluginSandboxHostOptions;
   private readonly defaultTimeoutMs: number;
+  private readonly resourceLimits?: UnitResourceLimits;
+  private lastAppliedResourceLaunch?: UnitProcessLaunchPlan['applied'];
   private child: ChildProcess | null = null;
   private childGeneration = 0;
   private initializedGeneration = 0;
@@ -206,6 +212,17 @@ export class PluginSandboxHost {
     this.manifest = opts.manifest || {};
     this.nodeId = opts.nodeId;
     this.defaultTimeoutMs = opts.defaultTimeoutMs ?? 120_000;
+    this.resourceLimits = validateUnitResourceLimits(opts.resourceLimits);
+  }
+
+  /** Returns configured resource limits and the launch plan actually applied (never claims unenforced rlimits). */
+  getResourceLimitsStatus(): { configured: UnitResourceLimits; applied: UnitProcessLaunchPlan['applied'] | null } {
+    return {
+      configured: { ...(this.resourceLimits ?? {}) },
+      applied: this.lastAppliedResourceLaunch
+        ? { ...this.lastAppliedResourceLaunch, posixRlimits: { ...this.lastAppliedResourceLaunch.posixRlimits } }
+        : null,
+    };
   }
 
   get pid(): number | undefined {
@@ -277,6 +294,21 @@ export class PluginSandboxHost {
   }
 
   private spawnAndWaitReady(): Promise<void> {
+    const prlimitPath = '/usr/bin/prlimit';
+    let launchPlan: UnitProcessLaunchPlan;
+    try {
+      launchPlan = planUnitProcessResourceLaunch({
+        limits: this.resourceLimits,
+        defaultHeapMb: 512,
+        platform: process.platform,
+        prlimitPath,
+        prlimitExists: fs.existsSync(prlimitPath),
+        nodeExecPath: process.execPath,
+      });
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    this.lastAppliedResourceLaunch = launchPlan.applied;
     const script = resolvePluginHostChildScript();
     return new Promise<void>((resolve, reject) => {
       let child: ChildProcess;
@@ -285,7 +317,8 @@ export class PluginSandboxHost {
           cwd: process.cwd(),
           stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
           serialization: 'advanced',
-          execArgv: ['--max-old-space-size=512'],
+          ...(launchPlan.execPathOverride ? { execPath: launchPlan.execPathOverride } : {}),
+          execArgv: launchPlan.forkExecArgv,
           env: buildChildEnv(this.pluginId, this.pluginDir, this.nodeId, this.opts.env),
         });
       } catch (err) {

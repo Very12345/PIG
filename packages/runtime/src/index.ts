@@ -38,8 +38,8 @@ export {
   validateUnitPlatformRequirements,
 } from './platform-profile.js';
 export type { PlatformProfile, UnitPlatformRequirements } from './platform-profile.js';
-export { validateUnitResourceLimits, planUnitProcessResourceLaunch } from './process-resource-limits.js';
-export type { UnitResourceLimits, UnitProcessLaunchPlan } from './process-resource-limits.js';
+export { validateUnitResourceLimits, planUnitProcessResourceLaunch, resolvePluginResourceLimits } from './process-resource-limits.js';
+export type { UnitResourceLimits, UnitProcessLaunchPlan, ProcessResourceLimits } from './process-resource-limits.js';
 export {
   DeploymentModeSchema,
   DeploymentPolicySchema,
