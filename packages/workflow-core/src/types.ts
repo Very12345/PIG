@@ -23,6 +23,7 @@ export interface WorkflowStepSpec {
   title?: string;
   kind?: WorkflowStepKind;
   capabilityId?: string;
+  targetNodeId?: string;
   input?: unknown | ((ctx: StepInputContext) => any);
   dependsOn?: Array<number | string>;
   sideEffectClass?: 'readonly' | 'pure_local' | 'local_write' | 'side_effect' | 'external_side_effect' | 'irreversible' | (string & {});

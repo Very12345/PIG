@@ -231,6 +231,8 @@ node apps/cli/dist/cli.js provider add --dir ./data \
 ```
 这样断外网但局域网仍通时，PIG 仍可把 LLM 请求路由到 `home-vllm`；若单机彻底离线且无任何模型端点，需要 LLM 的步骤会如实挂起为 `paused_checkpoint`，不会伪造回答或自动下载本地大模型。
 
+局域网对端发生分区（`grid_partition`）或对账期（`reconciling`）时，指定了 `targetNodeId`（步骤字段、`params.targetNodeId` 或 `input.targetNodeId`）且目标对端不可达的 Workflow 步骤会在**发起远端调用前**以 `deferredReason="waiting_partition"` 挂起到带检查点的 `paused_checkpoint`（不空转重试、不产生远端副作用），不依赖该对端的本地步骤照常执行；`ConnectivityMonitor` 对账成功恢复 `online` 或分区可达对端视图补齐时自动续跑，仍不可达的对端只触发本地预检回挂而不发网络请求。非纯副作用在请求发出后的失败仍按 `uncertain`/失败语义处理，绝不盲目重发。
+
 ### 3.3 本地垂类小模型配置（ASR / Embedding）
 本地只允许垂域专用小模型（语音转写 ASR、向量嵌入 Embedding），OCR 仅有接口契约。**模型不会静默下载**，需手动拉取或本地导入：
 

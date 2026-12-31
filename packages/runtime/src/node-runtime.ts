@@ -444,6 +444,7 @@ export class NodeRuntime {
   private lastUserInputAt = Date.now();
   private lastPowerAc: boolean | null = null;
   private lastConnectivityMode = 'online';
+  private lastConnectivityReachableKey = '';
   private bootRunningTaskIds: string[] = [];
 
   readonly unitWrappersDir: string;
@@ -849,6 +850,9 @@ export class NodeRuntime {
       defaultStepTimeoutMs: Number(this.config.workflow?.defaultStepTimeoutMs ?? 60_000),
       preflightRunner: (spec: any, runOpts?: any) => this.runWorkflowPreflight(spec, runOpts),
     } as any);
+    this.workflow.setConnectivityStateProvider(() => {
+      try { return this.connectivity.getState(); } catch { return undefined; }
+    });
     try {
       this.bootRunningTaskIds = (this.db.raw.prepare("SELECT task_id FROM wf_tasks WHERE status = 'running'").all() as Array<{ task_id: string }>).map((r) => String(r.task_id));
     } catch { this.bootRunningTaskIds = []; }
@@ -1771,7 +1775,11 @@ export class NodeRuntime {
     } catch { /* EventBus closed */ }
   }
 
-  private handleConnectivityChange(s: { mode: string; wanReachable: boolean }): void {
+  private handleConnectivityChange(s: { mode: string; wanReachable: boolean; reachableNodeIds?: string[] }): void {
+    const prevReachKey = this.lastConnectivityReachableKey;
+    const curReach = Array.isArray(s.reachableNodeIds) ? s.reachableNodeIds : this.connectivity.getState().reachableNodeIds;
+    const reachKey = [...curReach].sort().join(',');
+    this.lastConnectivityReachableKey = reachKey;
     try { (this.provider as any)?.noteInternetOffline?.(this.connectivity.isInternetOffline()); } catch { /* ignore */ }
     try {
       const snap = this.connectivity.getState();
@@ -1781,6 +1789,9 @@ export class NodeRuntime {
     // 网络恢复：触发 deferred 任务恢复与远端同步补提交；首次启动 prev='online' 不重复触发
     const prevMode = this.lastConnectivityMode;
     this.lastConnectivityMode = s.mode;
+    if (prevMode === 'grid_partition' && s.mode === 'grid_partition' && reachKey !== prevReachKey) {
+      try { void Promise.resolve(this.workflow.resumeDeferredTasks({ deferredReason: 'waiting_partition' })).catch(() => {}); } catch { /* ignore */ }
+    }
     if ((s.mode === 'online' && prevMode !== 'online') || (s.wanReachable && prevMode === 'internet_offline')) {
       try {
         void Promise.resolve((this.workflow as any)?.resumeDeferredTasks?.()).catch(() => {});

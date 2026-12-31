@@ -319,6 +319,34 @@ export class WorkflowEngine {
     this.dynamicConcurrencyCapProvider = typeof fn === 'function' ? fn : undefined;
   }
 
+  private connectivityStateProvider?: () => { mode: string; wanReachable?: boolean; reachableNodeIds?: string[] } | undefined;
+
+  setConnectivityStateProvider(fn?: (() => { mode: string; wanReachable?: boolean; reachableNodeIds?: string[] } | undefined) | null): void {
+    this.connectivityStateProvider = typeof fn === 'function' ? fn : undefined;
+  }
+
+  private resolveStepTargetNodeId(step: WorkflowStepSpec, input?: unknown): string | undefined {
+    const raw = step.targetNodeId
+      ?? (step.params && typeof step.params.targetNodeId === 'string' ? step.params.targetNodeId : undefined)
+      ?? (input && typeof input === 'object' && typeof (input as Record<string, unknown>).targetNodeId === 'string' ? (input as Record<string, unknown>).targetNodeId as string : undefined);
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+  }
+
+  private isStepBlockedByPartition(step: WorkflowStepSpec, input?: unknown): boolean {
+    if (!this.connectivityStateProvider) return false;
+    const targetNodeId = this.resolveStepTargetNodeId(step, input);
+    if (!targetNodeId || targetNodeId === this.nodeId) return false;
+    let snap: { mode: string; reachableNodeIds?: string[] } | undefined;
+    try { snap = this.connectivityStateProvider(); } catch { return false; }
+    if (!snap) return false;
+    if (snap.mode === 'reconciling') return true;
+    if (snap.mode === 'grid_partition' || snap.mode === 'standalone') {
+      const peers = Array.isArray(snap.reachableNodeIds) ? snap.reachableNodeIds : [];
+      return !peers.includes(targetNodeId);
+    }
+    return false;
+  }
+
   constructor(opts: WorkflowEngineOptions) {
     if (opts?.db) {
       this.db = opts.db;
@@ -2238,6 +2266,8 @@ export class WorkflowEngine {
     const phase =
       deferredReason === 'energy_constraint'
         ? 'waiting_energy'
+        : deferredReason === 'waiting_partition'
+          ? 'waiting_partition'
         : deferredReason === 'lease_lost'
           ? 'waiting_lease'
           : deferredReason === 'deadline_exceeded'
@@ -2606,6 +2636,9 @@ export class WorkflowEngine {
         if (pig.code === 'PIG_ENERGY_CONSTRAINT') {
           return { outcome: 'paused_checkpoint', deferredReason: 'energy_constraint', errorCode: pig.code };
         }
+        if (pig.code === 'PIG_CAPABILITY_UNAVAILABLE' && this.isStepBlockedByPartition(step, input) && isPureLocalClass(step.sideEffectClass)) {
+          return { outcome: 'paused_checkpoint', deferredReason: 'waiting_partition', errorCode: pig.code };
+        }
         if (pig.code === 'PIG_CAPABILITY_UNAVAILABLE' && isLlm) {
           return {
             outcome: 'paused_checkpoint',
@@ -2689,6 +2722,10 @@ export class WorkflowEngine {
     const row = this.mustTaskRow(taskId);
     const kind = step.kind ?? 'capability';
     const stepTimeoutMs = step.timeoutMs ?? (this.defaultStepTimeoutMs > 0 ? this.defaultStepTimeoutMs : undefined);
+
+    if (this.isStepBlockedByPartition(step, input)) {
+      return { kind: 'paused_checkpoint', deferredReason: 'waiting_partition', errorCode: 'PIG_CAPABILITY_UNAVAILABLE' };
+    }
 
     if (kind === 'approval') {
       if (approvedEntry) {
@@ -2900,10 +2937,12 @@ export class WorkflowEngine {
       const credential = ctx.authResume?.credential ?? ctx.authResume?.authCredential;
       const credentials = ctx.authResume?.credentials;
       const idemKey = stepIdempotencyKey(taskId, stepIndex);
+      const targetNodeId = this.resolveStepTargetNodeId(step, input);
       const output = await withTimeout(
         (innerSignal) =>
           this.gateway.invoke(step.capabilityId, input, {
             signal: innerSignal,
+            ...(targetNodeId ? { targetNodeId } : {}),
             caller: ctx.caller,
             permitTicket,
             fencingToken: ctx.fencingToken,
