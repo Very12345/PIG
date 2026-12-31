@@ -44,7 +44,6 @@ const paths = {};
 get((paths['/health'] = {}), '本机健康检查（毫秒级同步路径）', ['系统'], [], false);
 get('/v1/node/tls-cert', '节点 L2 TLS 自签公钥证书（公开只读，对端与 SAS 互信公钥比对后 pinning）', ['系统']);
 get((paths['/v1/capabilities'] = {}), '列出已注册能力描述', ['能力']);
-post('/v1/capabilities', '能力注册扩展（同 GET 路径）', ['能力']);
 post('/v1/capabilities/invoke', '统一能力调用（经 CapabilityGateway 权限门控与 Once 票核销）', ['能力'],
   jsonBody(['capabilityId'], { capabilityId: { type: 'string' }, input: { type: 'object' }, permitTicket: { type: 'string' }, targetNodeId: { type: 'string' } },
     { capabilityId: 'compute.code.exec', input: { language: 'node', code: 'console.log(1+1)' } }),
@@ -264,6 +263,9 @@ get((paths['/v1/tasks/{taskId}/stream'] = {}), '任务流式事件别名端点',
 get((paths['/v1/ag-ui/stream/{taskId}'] = {}), 'AG-UI 标准事件流（SSE）', ['外部协议'], [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }], true);
 get((paths['/v1/display/events'] = {}), 'DisplayCore UI 事件 SSE 实时流（气泡/通知/换肤）', ['外部协议'], [], true);
 
+// Prune stale methods merged back from previous spec when http-server.ts has no such route:
+if (paths['/v1/capabilities']) delete paths['/v1/capabilities'].post;
+
 // 路径参数完整性：为每个 {param} 补齐 path parameter 声明，并按路径排序保证生成稳定
 const paramRe = /\{([^}]+)\}/g;
 for (const [route, item] of Object.entries(paths)) {
@@ -320,7 +322,6 @@ const spec = {
 
 // Ensure /v1/capabilities has both get and post cleanly
 get('/v1/capabilities', '列出已注册能力描述', ['能力']);
-post('/v1/capabilities', '能力管理（同路径扩展说明）', ['能力']);
 get('/v1/providers', '列出已配置外部模型 Provider（脱敏）', ['模型']);
 
 fs.mkdirSync('docs/api', { recursive: true });

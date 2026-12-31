@@ -24,6 +24,7 @@ import type {
   MemoryStatus,
   Polarity,
   ProposeCandidate,
+  ProposeEdgeInput,
   ProposeContext,
   ProposeResult,
   QueryInput,
@@ -2677,6 +2678,149 @@ export class MemoryCore {
       .prepare(`SELECT * FROM memory_items WHERE ${where.join(' AND ')} ORDER BY recorded_at DESC LIMIT ?`)
       .all(...params, limit) as any[];
     return rows.map(rowToItem);
+  }
+
+  /**
+   * Apply one externally re-extracted triple to an existing pending_edges memory (no new memory row, body untouched).
+   * Never overwrites an already-established edge; never clears pending_edges without a valid ontology triple;
+   * never boosts maturity/confidence (structural edge backfill is not new evidence). Invalid ontology throws PIG_INVALID_ARGUMENT.
+   */
+  applyExtractedEdgeForMemory(
+    memoryId: string,
+    candidate: {
+      edge?: ProposeEdgeInput | null;
+      predicate?: string;
+      objectEntityId?: string | null;
+      objectLiteral?: string | null;
+    },
+    opts?: { batchId?: string | null },
+  ): {
+    status: 'applied' | 'no_reliable_edge' | 'not_pending' | 'not_found' | 'tombstoned';
+    memoryId: string;
+    edge?: MemoryEdge | null;
+    item?: MemoryItem | null;
+  } {
+    const cur = this.getItem(String(memoryId));
+    if (!cur) return { status: 'not_found', memoryId: String(memoryId) };
+    if (cur.status === 'tombstoned') return { status: 'tombstoned', memoryId: cur.memoryId, item: cur };
+    const hasFlag = Boolean(cur.pendingEdges) || Boolean(cur.attrs?.pending_edges);
+    const existingEdge = this.getEdge(cur.memoryId);
+    if (cur.status !== 'active' || !hasFlag || existingEdge) {
+      return { status: 'not_pending', memoryId: cur.memoryId, edge: existingEdge, item: cur };
+    }
+
+    const fallbackSubject = String(cur.subject?.id ?? (cur as unknown as { subjectId?: string }).subjectId ?? 'user');
+    const norm = normalizeEdge(
+      candidate.edge ?? null,
+      fallbackSubject,
+      cur.body,
+      candidate.predicate,
+      candidate.objectEntityId ?? undefined,
+      candidate.objectLiteral ?? undefined,
+      { extraPredicates: this.extraPredicates, extraEntityTypes: this.extraEntityTypes },
+    );
+
+    return this.db.tx(() => {
+      // Re-check pending state inside write transaction for concurrent re-extract workers.
+      const freshRow = this.raw.prepare('SELECT status, pending_edges FROM memory_items WHERE memory_id=?').get(cur.memoryId) as { status?: string; pending_edges?: number } | undefined;
+      if (!freshRow || freshRow.status !== 'active') return { status: freshRow?.status === 'tombstoned' ? 'tombstoned' : 'not_pending', memoryId: cur.memoryId, item: this.getItem(cur.memoryId) };
+      if (this.getEdge(cur.memoryId)) return { status: 'not_pending', memoryId: cur.memoryId, edge: this.getEdge(cur.memoryId), item: this.getItem(cur.memoryId) };
+
+      if (!norm) {
+        return { status: 'no_reliable_edge', memoryId: cur.memoryId, item: cur };
+      }
+
+      const edgeRow: MemoryEdge = {
+        memoryId: cur.memoryId,
+        subjectEntityId: norm.subjectEntityId,
+        predicate: norm.predicate,
+        objectEntityId: norm.objectEntityId,
+        objectLiteral: norm.objectLiteral,
+        polarity: norm.polarity,
+        strength: norm.strength,
+        qualifiersJson: norm.qualifiersJson,
+      };
+      const nextAttrs: Record<string, unknown> = { ...(cur.attrs ?? {}) };
+      delete nextAttrs.pending_edges;
+      delete nextAttrs.ontologyRejected;
+      const nextItem: MemoryItem = {
+        ...cur,
+        attrs: nextAttrs,
+        pendingEdges: false,
+        rev: cur.rev + 1,
+        hlc: this.nextHlc(),
+      };
+      this.upsertEdge(edgeRow);
+      this.upsertEntityIfMissing(edgeRow.subjectEntityId, norm.subjectEntityType ?? 'Entity', norm.subjectName ?? edgeRow.subjectEntityId, cur.scopeNamespace ?? cur.namespace ?? 'personal');
+      if (edgeRow.objectEntityId) {
+        this.upsertEntityIfMissing(edgeRow.objectEntityId, norm.objectEntityType ?? 'Entity', norm.objectName ?? edgeRow.objectEntityId, cur.scopeNamespace ?? cur.namespace ?? 'personal');
+      }
+      this.updateItemRow(nextItem);
+      this.writeOp({
+        batchId: opts?.batchId ?? genId('reext'),
+        memoryId: cur.memoryId,
+        opType: 'edge_backfill',
+        payload: {
+          reason: 'pending_edges_reextract',
+          edge: edgeRow,
+          before: { rev: cur.rev, pendingEdges: true },
+          after: { rev: nextItem.rev, pendingEdges: false },
+        },
+      });
+      return { status: 'applied', memoryId: cur.memoryId, edge: edgeRow, item: nextItem };
+    });
+  }
+
+  /**
+   * Bounded background re-extraction orchestrator for listPendingEdges(). Calls extractFn OUTSIDE any DB transaction
+   * (LLM/network allowed); failed/empty extractions never fabricate edges and leave pending_edges intact.
+   */
+  async reextractPendingEdges(
+    extractFn: (item: MemoryItem) => Promise<ProposeEdgeInput | null> | ProposeEdgeInput | null,
+    opts?: { namespace?: string; limit?: number; batchId?: string },
+  ): Promise<{
+    scanned: number;
+    attempted: number;
+    applied: number;
+    noReliableEdge: number;
+    failed: number;
+    skipped: number;
+    results: Array<{ memoryId: string; status: string; error?: string }>;
+  }> {
+    if (typeof extractFn !== 'function') {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'reextractPendingEdges requires an extractFn callback', { retryable: false });
+    }
+    const limit = opts?.limit !== undefined ? Math.max(1, Math.min(1000, Math.floor(opts.limit))) : undefined;
+    const items = this.listPendingEdges({ ...(opts?.namespace ? { namespace: opts.namespace } : {}), ...(limit !== undefined ? { limit } : {}) });
+    const batchId = opts?.batchId ?? genId('reext-batch');
+    let applied = 0;
+    let noReliableEdge = 0;
+    let failed = 0;
+    let skipped = 0;
+    const results: Array<{ memoryId: string; status: string; error?: string }> = [];
+
+    for (const item of items) {
+      let extracted: ProposeEdgeInput | null;
+      try {
+        extracted = await extractFn(item);
+      } catch (err) {
+        failed++;
+        results.push({ memoryId: item.memoryId, status: 'extract_error', error: String((err as Error)?.message ?? err).slice(0, 200) });
+        continue;
+      }
+      try {
+        const r = this.applyExtractedEdgeForMemory(item.memoryId, { edge: extracted }, { batchId });
+        if (r.status === 'applied') applied++;
+        else if (r.status === 'no_reliable_edge') noReliableEdge++;
+        else skipped++;
+        results.push({ memoryId: item.memoryId, status: r.status });
+      } catch (err) {
+        failed++;
+        results.push({ memoryId: item.memoryId, status: 'invalid_edge_rejected', error: String((err as Error)?.message ?? err).slice(0, 200) });
+      }
+    }
+
+    return { scanned: items.length, attempted: items.length, applied, noReliableEdge, failed, skipped, results };
   }
 
   /** Build a structured Skill draft from experience memories (pure deterministic, no LLM). */

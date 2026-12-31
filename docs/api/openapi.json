@@ -2562,54 +2562,6 @@
             }
           }
         }
-      },
-      "post": {
-        "summary": "能力管理（同路径扩展说明）",
-        "tags": [
-          "能力"
-        ],
-        "responses": {
-          "200": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "参数不合法（PigError）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PigErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PigErrorResponse"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "内部错误（PigError）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PigErrorResponse"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/v1/capabilities/invoke": {
