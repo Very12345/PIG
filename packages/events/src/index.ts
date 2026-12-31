@@ -23,3 +23,5 @@ export type {
   MissingRange,
   GetEventBusHeadersFn,
 } from './event-bus.js';
+export { OtlpTraceExporter, cloudEventToOtlpSpan, buildOtlpTracePayload, normalizeOtlpEndpoint } from './otlp-exporter.js';
+export type { OtlpTraceExporterOptions, OtlpFlushReport, OtlpSpan, OtlpKeyValue, OtlpTracePayload } from './otlp-exporter.js';
