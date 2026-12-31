@@ -961,6 +961,15 @@ export class CalcCore {
       }
 
       const power = extractPowerInfo(descriptor, meta, psForNode);
+      if (typeof req.minBatteryPercentForCompute === 'number' && Number.isFinite(req.minBatteryPercentForCompute)
+          && !power.isAc && power.soc !== null && power.soc < req.minBatteryPercentForCompute) {
+        rejected.push({
+          nodeId,
+          reason: 'deployment_min_battery_for_compute',
+          detail: `battery soc ${power.soc}% < minBatteryPercentForCompute ${req.minBatteryPercentForCompute}% (non-AC)`,
+        });
+        continue;
+      }
       const permissionRestricted = this.checkPermissions(descriptor, meta);
       const computeClass = req.computeProfile?.computeClass ?? descriptor.computeProfile?.computeClass;
       const isBgHeavy = !isInteractiveTask && computeClass !== 'light';
@@ -1073,9 +1082,10 @@ export class CalcCore {
       if (power.thermalStatus === 'fair') riskScore += 0.5;
 
       let userBonus = 0;
-      if (req.userPreference === 'local_first' && isLocal) userBonus += 5;
-      if (req.userPreference === 'lan_prefer' && (isLocal || meta.deployment === 'lan')) userBonus += 3;
-      if (req.userPreference === 'remote_prefer' && !isLocal) userBonus += 4;
+      const effectiveUserPref = req.userPreference ?? (req.preferLocalCompute === true ? 'local_first' : undefined);
+      if (effectiveUserPref === 'local_first' && isLocal) userBonus += 5;
+      if (effectiveUserPref === 'lan_prefer' && (isLocal || meta.deployment === 'lan')) userBonus += 3;
+      if (effectiveUserPref === 'remote_prefer' && !isLocal) userBonus += 4;
       if (mode === 'Offline Completion') {
         userBonus += isLocal ? 4 : 1;
         tierReasons.push('Offline Completion 模式: 偏好本地/可达节点完成');

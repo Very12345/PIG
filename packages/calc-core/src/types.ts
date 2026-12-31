@@ -53,6 +53,10 @@ export interface PlacementRequest {
   userInteractive?: boolean;
   deadline?: string;
   userPreference?: 'local_first' | 'lan_prefer' | 'remote_prefer' | string;
+  /** Opt-in policy preference: prefer local node unless explicit userPreference overrides it. */
+  preferLocalCompute?: boolean;
+  /** Opt-in policy minimum battery percent for non-AC candidate nodes (AC exempt; unknown soc not guessed). Omitted = no filter. */
+  minBatteryPercentForCompute?: number;
   energyWhEstimate?: number;
   enableAiTieBreak?: boolean;
   interactive?: boolean;

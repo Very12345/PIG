@@ -1135,6 +1135,12 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
+      if (method === 'POST' && pathname === '/v1/deployment-policy/placement-score') {
+        const body = await readJsonBody(req);
+        const out = await runtime.scoreDeploymentPlacement(body as Record<string, unknown> & { capabilityId: string });
+        sendJson(res, 200, out);
+        return;
+      }
       if (method === 'POST' && pathname === '/v1/deployment-policy') {
         const body = await readJsonBody(req);
         const policy = runtime.setDeploymentPolicy(body);

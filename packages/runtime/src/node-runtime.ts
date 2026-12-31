@@ -1419,6 +1419,25 @@ export class NodeRuntime {
     };
   }
 
+  /** Score compute placement candidates using DeploymentPolicy.energyPolicy (preferLocalCompute / minBatteryPercentForCompute). Read-only. */
+  async scoreDeploymentPlacement(req: Record<string, unknown> & { capabilityId: string }): Promise<Record<string, unknown>> {
+    const ep = this.getDeploymentPolicy().energyPolicy;
+    const body = { ...(req || {}) } as Record<string, unknown>;
+    const placement = await this.calc.scorePlacement({
+      ...body,
+      preferLocalCompute: typeof body.preferLocalCompute === 'boolean' ? body.preferLocalCompute : ep.preferLocalCompute,
+      minBatteryPercentForCompute: typeof body.minBatteryPercentForCompute === 'number' ? body.minBatteryPercentForCompute : ep.minBatteryPercentForCompute,
+    } as any);
+    return {
+      ok: placement.ok,
+      placement,
+      appliedEnergyPolicy: {
+        preferLocalCompute: ep.preferLocalCompute,
+        minBatteryPercentForCompute: ep.minBatteryPercentForCompute,
+      },
+    };
+  }
+
   setDeploymentPolicy(input: unknown): DeploymentPolicy {
     // Validate all invariants BEFORE any DB write or EnergyCore mutation (no partial apply on failure).
     const policy = resolveDeploymentPolicy(input);

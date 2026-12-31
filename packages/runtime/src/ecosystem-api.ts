@@ -109,6 +109,7 @@ export function requiredScopeForRequest(
   if (pathname === '/v1/deployment-policy') return m === 'GET' ? 'cores:read' : 'admin';
   if (pathname === '/v1/deployment-policy/plan') return m === 'GET' ? 'cores:read' : 'admin';
   if (pathname === '/v1/deployment-policy/apply') return 'admin';
+  if (pathname === '/v1/deployment-policy/placement-score') return 'cores:read';
   if (pathname === '/v1/account-bindings') return m === 'GET' ? 'cores:read' : 'admin';
   if (pathname === '/v1/account-bindings/update' || pathname === '/v1/account-bindings/delete') return 'admin';
   if (pathname === '/v1/account-bindings/check-target') return 'cores:read';
