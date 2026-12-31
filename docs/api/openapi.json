@@ -7432,6 +7432,217 @@
         }
       }
     },
+    "/v1/providers/quota-ledger": {
+      "get": {
+        "summary": "查询 Provider 日配额与显式价格成本账本（未定价项成本为 null 不伪造 $0）",
+        "tags": [
+          "模型"
+        ],
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "自动同步路由 /v1/providers/quota-ledger",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers/quota-policy": {
+      "post": {
+        "summary": "设置 Provider 每日 token 配额上限与显式输入/输出单价（USD/百万 token）",
+        "tags": [
+          "模型"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "providerId"
+                ],
+                "properties": {
+                  "providerId": {
+                    "type": "string"
+                  },
+                  "modelId": {
+                    "type": "string"
+                  },
+                  "dailyTokenLimit": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "inputPerMillionUsd": {
+                    "type": "number"
+                  },
+                  "outputPerMillionUsd": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/remote/pair/accept": {
       "post": {
         "summary": "接受对端配对 hello 并生成证明",

@@ -306,7 +306,18 @@ export class EnergyCore {
           'ON CONFLICT(node_id) DO UPDATE SET snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at',
       )
       .run(rawNodeId, JSON.stringify(clean), Date.now());
+    for (const fn of this.powerSnapshotListeners) {
+      try { fn(clean); } catch { /* listener errors never break snapshot persistence */ }
+    }
     return clean;
+  }
+
+  private readonly powerSnapshotListeners = new Set<(snap: PowerSnapshot) => void>();
+
+  /** Subscribe to every persisted PowerSnapshot update (sampler refresh or explicit setSnapshot). Returns unsubscribe. */
+  onPowerSnapshot(listener: (snap: PowerSnapshot) => void): () => void {
+    this.powerSnapshotListeners.add(listener);
+    return () => { this.powerSnapshotListeners.delete(listener); };
   }
 
   private readStoredSnapshot(nodeId?: string): PowerSnapshot | null {

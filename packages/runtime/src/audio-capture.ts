@@ -267,6 +267,30 @@ export class DualChannelCaptureSession {
     return this.getEvidence();
   }
 
+  /**
+   * Bind session to an EnergyCore-compatible source so low-battery summary pause and recovery happen automatically
+   * on power snapshot changes. Returns detach function (unsubscribes listener).
+   */
+  bindToEnergyCore(energy: {
+    getPowerSnapshot: () => Promise<unknown> | unknown;
+    onPowerSnapshot?: (fn: (snap: any) => void) => () => void;
+  }): () => void {
+    const applySnap = (snap: any): void => {
+      if (!snap || typeof snap !== 'object') return;
+      const bpVal = snap.batteryPercent?.value ?? snap.socPercent ?? null;
+      const batteryPercent = typeof bpVal === 'number' && Number.isFinite(bpVal) ? bpVal : null;
+      const charging = snap.powerSource === 'ac' || snap.isCharging === true || snap.chargingState === 'charging';
+      this.updatePowerState({ batteryPercent, charging });
+    };
+    if (energy.onPowerSnapshot && typeof energy.onPowerSnapshot === 'function') {
+      const unsub = energy.onPowerSnapshot((s) => applySnap(s));
+      Promise.resolve(energy.getPowerSnapshot()).then(applySnap).catch(() => undefined);
+      return () => { try { unsub(); } catch { /* ignore */ } };
+    }
+    Promise.resolve(energy.getPowerSnapshot()).then(applySnap).catch(() => undefined);
+    return () => undefined;
+  }
+
   updatePowerState(power: PowerStateInput): { summaryPaused: boolean; status: CaptureSessionStatus; resumedSummaries: number } {
     const lowBattery = !power.charging
       && power.batteryPercent !== null

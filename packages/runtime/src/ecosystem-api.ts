@@ -103,6 +103,8 @@ export function requiredScopeForRequest(
   const m = method.toUpperCase();
   if (pathname.startsWith('/v1/mobile/pair/')) return 'admin';
   if (pathname.startsWith('/v1/mobile/devices')) return m === 'GET' ? 'cores:read' : 'admin';
+  if (pathname === '/v1/providers/quota-ledger') return m === 'GET' ? 'cores:read' : 'admin';
+  if (pathname === '/v1/providers/quota-policy') return 'admin';
   if (pathname === '/v1/chat' || pathname.startsWith('/v1/pet/chat') || pathname.startsWith('/v1/ui/chat')) {
     if (m === 'GET') return 'chat';
     const mode = body && typeof body.mode === 'string' ? body.mode : '';

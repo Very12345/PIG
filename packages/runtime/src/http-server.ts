@@ -889,6 +889,29 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, result: await runtime.provider.probeProvider(String(body.providerId), body.timeoutMs) });
         return;
       }
+      if (method === 'GET' && pathname === '/v1/providers/quota-ledger') {
+        const providerId = url.searchParams.get('providerId') || undefined;
+        const day = url.searchParams.get('day') || undefined;
+        const pc: any = runtime.provider;
+        const ledger = typeof pc.getProviderQuotaLedger === 'function' ? pc.getProviderQuotaLedger({ ...(providerId ? { providerId } : {}), ...(day ? { day } : {}) }) : [];
+        sendJson(res, 200, { ok: true, ledger, usage: runtime.provider.getTokenUsage() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/providers/quota-policy') {
+        const body = await readJsonBody(req);
+        const providerId = String(body.providerId || '').trim();
+        if (!providerId) throw new PigException('PIG_INVALID_ARGUMENT', 'providerId is required', { retryable: false });
+        const pc: any = runtime.provider;
+        pc.setProviderQuotaPolicy(providerId, {
+          ...(body.modelId !== undefined ? { modelId: String(body.modelId) } : {}),
+          ...(body.dailyTokenLimit !== undefined ? { dailyTokenLimit: body.dailyTokenLimit === null ? null : Number(body.dailyTokenLimit) } : {}),
+          ...(body.inputPerMillionUsd !== undefined ? { inputPerMillionUsd: Number(body.inputPerMillionUsd) } : {}),
+          ...(body.outputPerMillionUsd !== undefined ? { outputPerMillionUsd: Number(body.outputPerMillionUsd) } : {}),
+        });
+        const status = typeof pc.getProviderDailyQuotaStatus === 'function' ? pc.getProviderDailyQuotaStatus(providerId) : undefined;
+        sendJson(res, 200, { ok: true, providerId, quotaStatus: status });
+        return;
+      }
 
       // Preflight, energy, policy, events
       if (method === 'POST' && pathname === '/v1/preflight') {

@@ -79,6 +79,8 @@ get((paths['/v1/ag-ui/stream/{taskId}'] = {}), 'AG-UI 标准事件流（SSE）',
 get((paths['/v1/providers'] = {}), '列出已配置外部模型 Provider（脱敏）', ['模型'], [], false);
 post('/v1/providers', '添加外部模型 Provider', ['模型'], jsonBody([], { providerId: { type: 'string' }, type: { type: 'string' }, baseUrl: { type: 'string' } }));
 post('/v1/providers/probe', '探测 Provider 可用性', ['模型'], jsonBody([], { providerId: { type: 'string' } }));
+get('/v1/providers/quota-ledger', '查询 Provider 日配额与显式价格成本账本（未定价项成本为 null 不伪造 $0）', ['模型'], [{ name: 'providerId', in: 'query', schema: { type: 'string' } }, { name: 'day', in: 'query', schema: { type: 'string' } }]);
+post('/v1/providers/quota-policy', '设置 Provider 每日 token 配额上限与显式输入/输出单价（USD/百万 token）', ['模型'], jsonBody(['providerId'], { providerId: { type: 'string' }, modelId: { type: 'string' }, dailyTokenLimit: { type: ['number', 'null'] }, inputPerMillionUsd: { type: 'number' }, outputPerMillionUsd: { type: 'number' } }));
 
 post('/v1/preflight', '离线 9 项预检报告', ['运维'], jsonBody([], { offlineMode: { type: 'string' } }));
 get((paths['/v1/energy'] = {}), '当前电源快照与能源账本', ['运维']);
