@@ -1270,14 +1270,43 @@ export class NodeRuntime {
 
   getDeploymentPolicy(): DeploymentPolicy {
     if (this.deploymentPolicyCache) return this.deploymentPolicyCache;
+    this.db.raw.exec('CREATE TABLE IF NOT EXISTS deployment_policy_meta (id INTEGER PRIMARY KEY CHECK (id = 1), policy_json TEXT NOT NULL, updated_at TEXT NOT NULL)');
+    const row = this.db.raw.prepare('SELECT policy_json FROM deployment_policy_meta WHERE id = 1').get() as { policy_json?: string } | undefined;
+    if (row?.policy_json) {
+      // Explicit runtime setDeploymentPolicy persisted in SQLite takes precedence over initial config-file seed.
+      this.deploymentPolicyCache = resolveDeploymentPolicy(JSON.parse(row.policy_json));
+      return this.deploymentPolicyCache;
+    }
+    // Seed from <dataDir>/pig.config.json deployment section (written by SetupCore): explicit deployment.policy wins,
+    // otherwise plain deployment { mode?, reservePercent?, allowNetworkAutoInstall?, dataReplicaCount? } fields map onto template.
     try {
-      this.db.raw.exec('CREATE TABLE IF NOT EXISTS deployment_policy_meta (id INTEGER PRIMARY KEY CHECK (id = 1), policy_json TEXT NOT NULL, updated_at TEXT NOT NULL)');
-      const row = this.db.raw.prepare('SELECT policy_json FROM deployment_policy_meta WHERE id = 1').get() as { policy_json?: string } | undefined;
-      if (row?.policy_json) {
-        this.deploymentPolicyCache = resolveDeploymentPolicy(JSON.parse(row.policy_json));
-        return this.deploymentPolicyCache;
+      const cfgPath = path.join(this.dataDir, 'pig.config.json');
+      if (fs.existsSync(cfgPath)) {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+        const dep = cfg.deployment && typeof cfg.deployment === 'object' && !Array.isArray(cfg.deployment)
+          ? cfg.deployment as Record<string, unknown>
+          : undefined;
+        if (dep) {
+          let policy: DeploymentPolicy;
+          if (dep.policy !== undefined) {
+            policy = resolveDeploymentPolicy(dep.policy); // invalid config policy throws PIG_INVALID_ARGUMENT (fail-loud, never silently ignored)
+          } else {
+            const seed: Record<string, unknown> = { mode: typeof dep.mode === 'string' ? dep.mode : 'standalone' };
+            if (typeof dep.allowNetworkAutoInstall === 'boolean') seed.allowNetworkAutoInstall = dep.allowNetworkAutoInstall;
+            if (dep.dataReplicaCount !== undefined) seed.dataReplicaCount = dep.dataReplicaCount;
+            const reserveVal = dep.reservePercent !== undefined ? dep.reservePercent : dep.reserve;
+            if (reserveVal !== undefined) seed.energyPolicy = { reservePercent: reserveVal };
+            policy = resolveDeploymentPolicy(seed);
+          }
+          this.energy.reservePercent = policy.energyPolicy.reservePercent;
+          this.deploymentPolicyCache = policy;
+          return policy;
+        }
       }
-    } catch { /* fall back to default template if table read fails */ }
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'PIG_INVALID_ARGUMENT') throw err;
+      // Malformed JSON file -> fall back to conservative default rather than crash unrelated routes
+    }
     this.deploymentPolicyCache = getDefaultDeploymentPolicy('standalone');
     return this.deploymentPolicyCache;
   }

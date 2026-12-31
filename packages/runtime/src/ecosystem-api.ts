@@ -129,7 +129,6 @@ export function requiredScopeForRequest(
   if (pathname.startsWith('/v1/chat/')) return 'chat';
   if (pathname.startsWith('/v1/pet/voice')) return 'voice';
   if (pathname === '/v1/capabilities/invoke') return requiredScopeForCapability(String(body?.capabilityId || ''));
-  if (pathname.startsWith('/v1/capabilities/invoke')) return 'chat';
   if (pathname.startsWith('/v1/memory/query') || pathname.startsWith('/v1/memory/graph')) return 'memory:read';
   if (pathname.startsWith('/v1/memory/')) return 'memory:write';
   if (pathname.startsWith('/v1/approvals')) {
