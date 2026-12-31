@@ -18,7 +18,7 @@
 ### 1.1 PIG 是什么
 PIG（Personal Intelligence Grid）是一个**跨设备、模块化、开放式、可持续演进的个人智能环境**。它不是单一聊天机器人或单一 Agent 框架，而是由多个独立设备节点（Node）、领域能力模块（Core）、可组合计算组件（Unit）、外部应用连接器（Connector）、数据资源与插件生态通过统一契约组成。不同设备拥有不同操作系统、算力、能源状态和运行环境，在统一能力接口下协同工作，统一连接：
 - 不同设备上的计算资源；
-- AI 服务商、模型、外部端点与订阅（不设 Account Core，账号与秘密由 Connector `AccountBinding` + Credential Vault + Provider Core 管理）；
+- AI 服务商、模型、外部端点与订阅（不设 Account Core，账号与秘密由 Connector `AccountBinding`（`connector-core` `AccountBindingRegistry` 已实现 F-46：仅存 `credentialRef` 元数据与精确域名白名单，禁止明文秘密字段，经 Vault `withCredentialProxy` 在目标主机校验通过后宿主侧代注入并自动脱敏）+ Credential Vault + Provider Core 管理）；
 - 个人文件、知识、长期记忆与技能；
 - 各类智能体及其持久任务；
 - 外部应用、网站、CLI 与自动化流程；

@@ -59,3 +59,5 @@ export type { FileLocalConnectorOptions, IcsParseOptions, ParseScheduleInput, Ca
 
 export { SubprocessTierWHost, KNOWN_WASM_HOST_IMPORTS } from './tier-w-subprocess-host.js';
 export type { SubprocessTierWHostOptions } from './tier-w-subprocess-host.js';
+export { AccountBindingSchema, AccountBindingRegistry, isTargetUrlAllowedForBinding } from './account-binding.js';
+export type { AccountBinding, AccountSecretVaultProxy } from './account-binding.js';
