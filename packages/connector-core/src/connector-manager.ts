@@ -798,14 +798,92 @@ export class ConnectorManager {
             const opDef = spec.operations.find((o) => o.opId === opId);
             const timeoutMs = Number((ctx as any)?.timeoutMs) > 0 ? Number((ctx as any).timeoutMs) : (Number(opDef?.timeoutMsDefault) > 0 ? Number(opDef?.timeoutMsDefault) : timeoutFallback);
             const numericArgs = Array.isArray(input) ? input.map(Number) : Array.isArray(input?.args) ? input.args.map(Number) : [];
+
+            // F-17: Policy/DataCore-governed KV preload (kvRefs: { guestKey: 'pig://...' } read via DataCore ACL) + namespace KV intent target.
+            const kvSnapshot: Record<string, string> = { ...(mergedHint.wasmKvPreload && typeof mergedHint.wasmKvPreload === 'object' ? mergedHint.wasmKvPreload : {}) };
+            const dataCore = this.opts.dataCore;
+            const kvRefs = input && typeof input === 'object' && !Array.isArray(input) && input.kvRefs && typeof input.kvRefs === 'object' ? input.kvRefs as Record<string, unknown> : undefined;
+            const preloadedKeys: string[] = [];
+            const preloadDenied: string[] = [];
+            if (kvRefs && dataCore && typeof dataCore.readObject === 'function') {
+              for (const [key, refVal] of Object.entries(kvRefs).slice(0, 32)) {
+                if (typeof refVal !== 'string' || !refVal.startsWith('pig://')) { preloadDenied.push(key); continue; }
+                try {
+                  const r = dataCore.readObject(refVal, { caller: (ctx as any)?.caller ?? 'local-user', verifyAcl: true } as any) as any;
+                  const buf = r?.data ?? r?.bytes ?? r?.content;
+                  if (buf !== undefined) {
+                    kvSnapshot[key] = (Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf)).slice(0, 2048);
+                    preloadedKeys.push(key);
+                  } else preloadDenied.push(key);
+                } catch {
+                  // ACL denial or missing object -> never preload into guest (honest denied list reported).
+                  preloadDenied.push(key);
+                }
+              }
+            }
+            await hostForExec.setKvSnapshot(kvSnapshot);
             const out = await hostForExec.callExport(exportName, numericArgs, { timeoutMs });
+
+            // F-17: guest kv_put writes are ONLY intents in sandbox; persist via Policy + DataCore in parent process when namespace configured.
+            const rawWrites = Array.isArray(out.writes) ? out.writes.slice(0, 32) : [];
+            const writeResults: Array<{ key: string; applied: boolean; reason?: string }> = [];
+            const ns = typeof mergedHint.wasmDataNamespace === 'string' && mergedHint.wasmDataNamespace.trim() ? mergedHint.wasmDataNamespace.trim() : undefined;
+            for (const w of rawWrites) {
+              const key = String((w as any)?.key ?? '');
+              const val = String((w as any)?.value ?? '').slice(0, 2048);
+              if (!/^[A-Za-z0-9_.-]{1,64}$/.test(key)) {
+                writeResults.push({ key, applied: false, reason: 'invalid_key' });
+                continue;
+              }
+              if (!ns || !dataCore || typeof dataCore.createObject !== 'function') {
+                writeResults.push({ key, applied: false, reason: 'no_wasm_data_namespace_configured' });
+                continue;
+              }
+              // Policy gate on actual DataCore write (outside sandbox, never guest direct write).
+              if (this.opts.policy && typeof this.opts.policy.authorize === 'function') {
+                try {
+                  const authRes: any = await Promise.resolve(this.opts.policy.authorize({
+                    principal: { type: 'user', id: String((ctx as any)?.caller?.id ?? (ctx as any)?.caller ?? 'local-user') },
+                    action: 'data.put_object',
+                    resource: `${ns}/${key}`,
+                    riskClass: 'local_write',
+                    params: { namespace: ns, key },
+                    permitTicket: (ctx as any)?.permitTicket,
+                  }));
+                  const decision = String(authRes?.decision ?? (authRes?.allowed === true ? 'allow' : 'forbid'));
+                  if (decision === 'forbid' || decision === 'deny' || decision === 'reject' || (decision === 'require_approval' && !(ctx as any)?.permitTicket)) {
+                    writeResults.push({ key, applied: false, reason: `policy_${decision}` });
+                    continue;
+                  }
+                } catch {
+                  writeResults.push({ key, applied: false, reason: 'policy_error_fail_closed' });
+                  continue;
+                }
+              }
+              try {
+                dataCore.createObject({
+                  namespace: ns,
+                  logicalPath: `/wasm-kv/${key}.txt`,
+                  kind: 'note',
+                  data: Buffer.from(val, 'utf8'),
+                  mimeType: 'text/plain',
+                });
+                writeResults.push({ key, applied: true });
+              } catch (err) {
+                writeResults.push({ key, applied: false, reason: `datacore_error:${String((err as Error)?.message || err).slice(0, 80)}` });
+              }
+            }
+
             return {
               ok: true,
               output: {
                 value: out.value ?? null,
                 hostCalls: out.hostCalls,
                 logs: out.logs,
-                writes: out.writes,
+                writes: rawWrites,
+                writeResults,
+                kvPreloadedKeys: preloadedKeys,
+                kvPreloadDenied: preloadDenied,
                 childPid: out.childPid,
                 pidDistinctFromMain: Number(out.childPid) !== process.pid,
               },

@@ -201,6 +201,23 @@ export class SubprocessTierWHost implements TierWHost {
     });
   }
 
+  /** Replace read-only preloaded KV snapshot in live child (IPC FIFO ordered before subsequent call messages). */
+  async setKvSnapshot(snapshot: Record<string, string>): Promise<void> {
+    await this.ensureStarted();
+    const child = this.child!;
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(snapshot || {}).slice(0, 64)) {
+      if (k.length > 128) continue;
+      clean[k] = String(v).slice(0, 2048);
+    }
+    await new Promise<void>((resolve, reject) => {
+      child.send({ type: 'set_kv_snapshot', snapshot: clean }, (err) => {
+        if (err) reject(new PigException('PIG_UPSTREAM_ERROR', `Failed to update WASM kvSnapshot: ${err.message}`, { retryable: true }));
+        else resolve();
+      });
+    });
+  }
+
   async callExport(name: string, args: unknown[], opts?: { timeoutMs?: number }): Promise<Record<string, unknown>> {
     await this.ensureStarted();
     const child = this.child!;
@@ -261,6 +278,17 @@ let invocationCalls = 0;
 let callLogs = [];
 let callWrites = [];
 
+function sanitizeKv(input) {
+  const out = {};
+  if (!input || typeof input !== 'object') return out;
+  const keys = Object.keys(input).slice(0, 64);
+  for (const k of keys) {
+    if (typeof k !== 'string' || k.length === 0 || k.length > 128) continue;
+    out[k] = String(input[k]).slice(0, 2048);
+  }
+  return out;
+}
+
 function readStringFromMem(ptr, len, capLen) {
   const mem = (rt && (rt.importedMem || rt.instance?.exports?.memory)) || null;
   if (!mem) return null;
@@ -315,6 +343,10 @@ function makeBridge(name) {
 
 process.on('message', (msg) => {
   if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'set_kv_snapshot') {
+    if (rt) rt.kvSnapshot = sanitizeKv(msg.snapshot);
+    return;
+  }
   if (msg.type === 'init') {
     try {
       const bytes = Buffer.from(msg.wasmBytes);
@@ -354,7 +386,7 @@ process.on('message', (msg) => {
       rt = {
         instance: null,
         importedMem,
-        kvSnapshot: (msg.kvSnapshot && typeof msg.kvSnapshot === 'object') ? msg.kvSnapshot : {},
+        kvSnapshot: sanitizeKv(msg.kvSnapshot),
         maxHostCalls: Number(msg.maxHostCalls) > 0 ? Number(msg.maxHostCalls) : 128,
       };
       const instance = new WebAssembly.Instance(mod, importObj);

@@ -99,8 +99,11 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
   }
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-    if (this.clientInfoValue) return this.clientInfoValue;
-    return this.storage?.loadClientInformation ? await this.storage.loadClientInformation() : undefined;
+    if (this.storage?.loadClientInformation) {
+      const loaded = await this.storage.loadClientInformation();
+      if (loaded) { this.clientInfoValue = loaded; return loaded; }
+    }
+    return this.clientInfoValue;
   }
 
   async saveClientInformation(clientInformation: OAuthClientInformationMixed): Promise<void> {
@@ -111,8 +114,11 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
-    if (this.tokensValue) return this.tokensValue;
-    return this.storage?.loadTokens ? await this.storage.loadTokens() : undefined;
+    if (this.storage?.loadTokens) {
+      const loaded = await this.storage.loadTokens();
+      if (loaded) { this.tokensValue = loaded; return loaded; }
+    }
+    return this.tokensValue;
   }
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
