@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { PigException } from '@pig/contract';
 import { buildLocalPlatformProfile, evaluatePlatformProfileMatch, validateUnitPlatformRequirements } from './platform-profile.js';
 import type { PlatformProfile, UnitPlatformRequirements } from './platform-profile.js';
+import { validateUnitResourceLimits, planUnitProcessResourceLaunch } from './process-resource-limits.js';
+import type { UnitResourceLimits, UnitProcessLaunchPlan } from './process-resource-limits.js';
 
 export interface SubprocessUnitHostOptions {
   unitId: string;
@@ -28,6 +30,8 @@ export interface SubprocessUnitHostOptions {
   platformRequirements?: UnitPlatformRequirements;
   /** Explicit measured host PlatformProfile override (tests / runtime with known Vault protection); defaults to local fs-only probe. */
   platformProfile?: PlatformProfile;
+  /** Optional V8 heap / POSIX rlimit hard resource limits; POSIX limits fail closed (never spawn unenforced) off Linux. */
+  resourceLimits?: UnitResourceLimits;
 }
 
 export interface SubprocessExecuteOptions {
@@ -183,6 +187,8 @@ export class SubprocessUnitHost {
   private idleTimer?: NodeJS.Timeout;
   private readonly platformRequirements?: UnitPlatformRequirements;
   private readonly platformProfileOverride?: PlatformProfile;
+  private readonly resourceLimits?: UnitResourceLimits;
+  private lastAppliedResourceLaunch?: UnitProcessLaunchPlan['applied'];
   private restartTimestamps: number[] = [];
   private pending = new Map<string, PendingRequest>();
   /** Timed-out / cancelled requests whose caller already rejected; awaiting child ack before grace escalation. */
@@ -205,6 +211,15 @@ export class SubprocessUnitHost {
     this.onUnitRpc = opts.onUnitRpc;
     this.platformRequirements = validateUnitPlatformRequirements(opts.platformRequirements);
     this.platformProfileOverride = opts.platformProfile;
+    this.resourceLimits = validateUnitResourceLimits(opts.resourceLimits);
+  }
+
+  /** Returns configured resource limits and the launch plan actually applied (never claims unenforced rlimits). */
+  getResourceLimitsStatus(): { configured: UnitResourceLimits; applied: UnitProcessLaunchPlan['applied'] | null } {
+    return {
+      configured: { ...(this.resourceLimits ?? {}) },
+      applied: this.lastAppliedResourceLaunch ? { ...this.lastAppliedResourceLaunch, posixRlimits: { ...this.lastAppliedResourceLaunch.posixRlimits } } : null,
+    };
   }
 
   get pid(): number | undefined {
@@ -238,12 +253,28 @@ export class SubprocessUnitHost {
         }));
       }
     }
+    const prlimitPath = '/usr/bin/prlimit';
+    let launchPlan: UnitProcessLaunchPlan;
+    try {
+      launchPlan = planUnitProcessResourceLaunch({
+        limits: this.resourceLimits,
+        defaultHeapMb: 1024,
+        platform: process.platform,
+        prlimitPath,
+        prlimitExists: typeof process !== 'undefined' ? fs.existsSync(prlimitPath) : false,
+        nodeExecPath: process.execPath,
+      });
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    this.lastAppliedResourceLaunch = launchPlan.applied;
     const script = resolveChildScript();
     return new Promise<void>((resolve, reject) => {
       const child = fork(script, [], {
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         serialization: 'advanced',
-        execArgv: ['--max-old-space-size=1024'],
+        ...(launchPlan.execPathOverride ? { execPath: launchPlan.execPathOverride } : {}),
+        execArgv: launchPlan.forkExecArgv,
         env: buildUnitChildEnv(this.env, {
           entryPath: this.entryPath,
           unitId: this.unitId,

@@ -84,3 +84,13 @@ jobs:
           tests/code-exec-sandbox-p0.test.ts
           tests/macos-power-and-vault.test.ts
           tests/python-bec-physics.test.ts
+          tests/unit-resource-limits.test.ts
+          tests/unit-platform-profile-gate.test.ts
+          tests/workflow-grid-partition.test.ts
+          tests/ag-ui-pause-mapping.test.ts
+          tests/deployment-policy.test.ts
+          tests/display-documents.test.ts
+          tests/energy-mode-schedules.test.ts
+          tests/w3c-trace-context.test.ts
+          tests/account-binding.test.ts
+          tests/energy-default-offload.test.ts

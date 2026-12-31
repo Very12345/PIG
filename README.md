@@ -383,7 +383,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 ### P0 — 安全闭环与隐私红线补强（优先）
 - ADR-0013 Tier-1 MV3 选 tab 桥宿主（`BrowserTabBridgeHost`）已完成 `NodeRuntime` 生命周期托管、`admin` 作用域管理 HTTP 接口与 S04 纯 JSON `useRuntimeTabBridge` Policy Gateway 链路（F-21/F-22），并已在真实系统浏览器加载解压 MV3 扩展完成自动化端到端与双标签并发隔离测试（F-23/F-29）；后续在用户日常 Chrome/Edge 配置文件人工加载 MV3 扩展完成真账号联调与长期 service worker 休眠唤醒观察（F-02b）。
-- 接入 OS 级子进程资源与权限硬隔离（Windows Job Object 限额、低权限用户/AppContainer 或 Linux cgroup/seccomp 选项），把当前“进程隔离 + RPC 白名单”升级为 OS 强制边界。
+- 接入 OS 级子进程资源与权限硬隔离：`SubprocessUnitHost` 已支持 opt-in `resourceLimits`（F-51：`maxHeapMb` 全平台 V8 堆上限硬约束；Linux 下 `maxCpuSeconds`/`maxFileSizeBytes`/`maxOpenFiles` 经 `prlimit` 施加内核 rlimit 并在非 Linux 或缺 `prlimit` 时 spawn 前 fail-closed 拒绝）；Windows Job Object/AppContainer、Linux cgroup/seccomp/namespace 强隔离选项仍属后续项。
 - 能力令牌跨跳单调衰减链、跨机撤销 gossip（T-14）、L2 `h2s://` `revocations.gossip` 多跳防环中继（F-08）与持久化 Outbox 退避重试（F-16）均已实现；后续可做更大规模对端压力测试。
 - ESLint `no-restricted-imports` 与 CI/`verify-all.mjs` 静态依赖边界门禁已落地（F-15）；ADR 审计剩余 1 个 `ADR-0041` 平台 API 引用启发式 WARN，可在不硬编码设备限制的前提下细化审计规则消除。
 
@@ -409,7 +409,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 2. **15 个场景中多数校园/社交/硬件场景仍是“桥接就绪 + 外部参数待填”**：没有真实树洞/教务/PKUKnow/作业平台账号与接口参数时，对应场景返回 `mock_fixture` 或明确缺失项说明；Android 原生通知桥（`NotificationBridgeService`）虽已写好代码，但未做真机授权与微信通知联调、且尚未自动接入场景 9 输入管道时，同样不能算场景 9 真实验收。
 3. **Android 原生壳的剩余限制（部分已修代码、待真机验证）**：代码层已补齐 `WebChromeClient` 文件选择器与 `onPermissionRequest` 可信源麦克风授权、`RECORD_AUDIO`/`CAMERA` 权限声明、悬浮小猪前台服务化（`FloatingPetService`）与打开 App 自动拉起（手动关闭除外），且 Debug APK 可编译通过；管理 Termux Node 的 `PigKeepAliveService` 现已在 `MainActivity`「连接」菜单提供显式开关并在开启后随 App 启动自启（默认关闭，`BootCompletedReceiver` 仅在 `keepalive_enabled=true` 时于开机拉起）。但**上述保活/开机自启链路与整体壳行为尚未在本次改动后完成真机装机回归验证**，完整 Node Runtime 也未内嵌进 APK。若 APK 内网页能力异常，手机自带浏览器直接访问 `http://<电脑IP>:17890/mobile/` 可作为备选。
 4. **Workflow / Agent 并发的剩余边界（早期“Workflow 全串行、无 Agent 并发池”表述已过期修正）**：Workflow 同一拓扑波次（`dependsOn` 均已完成）的无依赖步骤已按 `maxConcurrency` 有界并发执行（`Promise.all` 运行 ready wave，多步波次用 `waveLastOutput`/`waveSnapshotResults` 快照隔离 `lastOutput`，波内有兄弟步骤审批挂起时仍先持久化已成功兄弟输出并在 resume 时跳过重跑，测试见 `tests/workflow-parallel-sse-streaming-sync.test.ts`）；Agent 也已具备有界并发委派池 `delegateBatch`（`maxConcurrentChildren` 默认 4、上限 32，预算原子预扣，能力 `agent.delegate_batch`）。**仍存在的限制**：单次 `delegate` 调用与 Agent ReAct 主循环每轮工具调用仍为顺序同步等待（保证审批中断、预算与污点记账的顺序语义）；工作流并发宽度受 `maxConcurrency` 参数与单进程执行预算约束。SSE `/v1/stream/:taskId` 在 `resumeTask` 后沿用同一 `attemptId`（`attempt_id` 建任务后不可变）与单调 `chunkSeq`，同一在线 SSE 连接可跨暂停/resume 持续接收（已有同文件 SSE 跨 resume 不断连测试覆盖）。
-5. **沙箱隔离强度的边界**：Tier-P 插件与 Unit 子进程目前主要依赖“独立进程 + 干净环境变量 + 白名单 RPC 代理”，未默认施加 Windows 低完整性级别/AppContainer 或 Linux seccomp/namespace 强内核隔离；恶意原生代码若被直接编译进白名单原生模块仍拥有宿主用户权限。`node:vm` 已禁用。
+5. **沙箱隔离强度的边界**：Tier-P 插件与 Unit 子进程目前主要依赖“独立进程 + 干净环境变量 + 白名单 RPC 代理”（Unit 可通过 `resourceLimits` 额外开启 V8 堆上限与 Linux `prlimit` CPU/文件尺寸/fd 内核限额，但默认不启用），未默认施加 Windows 低完整性级别/AppContainer 或 Linux seccomp/namespace 强内核隔离；恶意原生代码若被直接编译进白名单原生模块仍拥有宿主用户权限。`node:vm` 已禁用。
 6. **跨机同步与大数据传输的剩余效率边界**：DataCore blob 已默认使用流式分块 Range 下载写入 `.part` 断点续传与原子改名（仅对端过旧不支持 Range 时回退 JSON base64），256 桶增量清单差量同步也已实现（F-04，opt-in `incrementalBuckets: true`，默认关闭）。剩余不足是：大并发/超大规模跨机同步吞吐尚未做压测；默认未开启增量清单时全量 `listVersions` 枚举在十万级以上对象规模下仍有开销。
 7. **租约与状态一致性仍存在人工兜底环节**：外部邮件/消息等不支持幂等键的平台在网络闪断时可能已发出但客户端未收到确认——PIG 选择保守标 `uncertain` 并暂停，需要人工到发件箱核实后点“已发出/重试”（这是防重复发送的设计取舍，不是自动无感恢复）。跨机多分区同时写入非记忆类复杂结构仍依赖冲突人工裁决。
 8. **模型与离线体验限制**：
