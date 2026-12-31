@@ -63,3 +63,5 @@ export { AccountBindingSchema, AccountBindingRegistry, isTargetUrlAllowedForBind
 export type { AccountBinding, AccountSecretVaultProxy } from './account-binding.js';
 export { validatePosixRlimits, planPosixRlimitCommand, resolveManifestPosixRlimits } from './posix-rlimits.js';
 export type { PosixRlimitLimits, PosixCommandLaunchPlan } from './posix-rlimits.js';
+export { ConnectorPlatformProfileSchema, buildConnectorLocalPlatformProfile, validateConnectorPlatformRequirements, evaluateConnectorPlatformMatch, resolveConnectorPlatformRequirements } from './connector-platform-profile.js';
+export type { ConnectorPlatformProfile, ConnectorPlatformRequirements } from './connector-platform-profile.js';

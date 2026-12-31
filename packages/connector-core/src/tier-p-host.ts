@@ -1,7 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { PigException } from '@pig/contract';
 import fs from 'node:fs';
 import { validatePosixRlimits, planPosixRlimitCommand } from './posix-rlimits.js';
 import type { PosixRlimitLimits, PosixCommandLaunchPlan } from './posix-rlimits.js';
+import { ConnectorPlatformProfileSchema, buildConnectorLocalPlatformProfile, evaluateConnectorPlatformMatch, validateConnectorPlatformRequirements } from './connector-platform-profile.js';
+import type { ConnectorPlatformProfile, ConnectorPlatformRequirements } from './connector-platform-profile.js';
 import type { ConnectorResult } from './types.js';
 import { extractAllowedHostsFromSpec } from './utils.js';
 
@@ -31,6 +34,9 @@ export interface TierPConnectorHostOptions {
   maxResponseBytes?: number;
   /** Optional POSIX rlimits applied via Linux prlimit command wrapper (fail-closed before spawn on non-Linux). */
   resourceLimits?: PosixRlimitLimits;
+  /** Optional Platform Profile requirements enforced BEFORE spawn (fail-closed PIG_PLATFORM_UNSUPPORTED). */
+  platformRequirements?: ConnectorPlatformRequirements;
+  platformProfile?: ConnectorPlatformProfile;
 }
 
 interface PendingCall {
@@ -90,6 +96,8 @@ export class TierPConnectorHost {
   private proc: ChildProcess | null = null;
   private readonly resourceLimits?: PosixRlimitLimits;
   private appliedResourceLaunch: PosixCommandLaunchPlan['applied'] | null = null;
+  private readonly platformRequirements?: ConnectorPlatformRequirements;
+  private readonly platformProfileOverride?: ConnectorPlatformProfile;
   private nextId = 1;
   private pending = new Map<number | string, PendingCall>();
   private stdoutBuf = '';
@@ -112,6 +120,8 @@ export class TierPConnectorHost {
     this.onEvent = opts.onEvent;
     this.maxResponseBytes = opts.maxResponseBytes ?? 2 * 1024 * 1024;
     this.resourceLimits = validatePosixRlimits(opts.resourceLimits);
+    this.platformRequirements = validateConnectorPlatformRequirements(opts.platformRequirements);
+    this.platformProfileOverride = opts.platformProfile ? ConnectorPlatformProfileSchema.parse(opts.platformProfile) : undefined;
   }
 
   get nonJsonLineCount(): number {
@@ -356,6 +366,16 @@ export class TierPConnectorHost {
       return this.proc;
     }
     const env = this.buildSanitizedEnv();
+    if (this.platformRequirements) {
+      const profile = this.platformProfileOverride ?? buildConnectorLocalPlatformProfile();
+      const match = evaluateConnectorPlatformMatch(profile, this.platformRequirements);
+      if (!match.ok) {
+        throw new PigException('PIG_PLATFORM_UNSUPPORTED', `Tier-P connector rejected before spawn by Platform Profile: ${match.reasons.join('; ')}`, {
+          retryable: false,
+          details: { reason: 'platform_profile_mismatch', reasons: match.reasons, platform: profile.platform, libc: profile.libc, vaultProtection: profile.vaultProtection },
+        });
+      }
+    }
     const prlimitPath = '/usr/bin/prlimit';
     const launch = planPosixRlimitCommand({
       command: this.command,

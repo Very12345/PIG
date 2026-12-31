@@ -13,6 +13,7 @@ import {
   validateJsonSchema,
 } from './utils.js';
 import { resolveManifestPosixRlimits } from './posix-rlimits.js';
+import { resolveConnectorPlatformRequirements } from './connector-platform-profile.js';
 import { TierPConnectorHost } from './tier-p-host.js';
 import { SubprocessTierWHost } from './tier-w-subprocess-host.js';
 import type { PackageVerifier } from './package-verifier.js';
@@ -918,6 +919,7 @@ export class ConnectorManager {
         timeoutMs,
         manifest: { ...mergedHint, sandboxTier: 'P' },
         resourceLimits: resolveManifestPosixRlimits(mergedHint as Record<string, unknown>),
+        platformRequirements: resolveConnectorPlatformRequirements(mergedHint as Record<string, unknown>),
         allowedHosts: extractAllowedHostsFromSpec(mergedHint),
         vault: this.opts.vault,
       });
