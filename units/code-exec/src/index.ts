@@ -164,6 +164,8 @@ function pythonSandboxRunnerSource(policy: 'deny' | 'allowlist', allowlist: stri
     '    if hasattr(_pig_os, _pig_n): setattr(_pig_os, _pig_n, _pig_block_spawn)',
     'def _pig_main():',
     '    import os, sys, tokenize, types',
+    '    if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(line_buffering=True)',
+    '    if hasattr(sys.stderr, "reconfigure"): sys.stderr.reconfigure(line_buffering=True)',
     '    if len(sys.argv) < 2: raise SystemExit("pig-sandbox-runner: missing script path")',
     '    target = sys.argv[1]',
     '    sys.argv = sys.argv[1:]',
@@ -511,7 +513,14 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         },
       );
 
-      for (let idx = 1; idx < candidates.length && attempt.spawnErrorCode === 'ENOENT'; idx++) {
+      // Retry next interpreter ONLY for interpreter/runner launch failures (never for program output, timeout or policy blocks).
+      const isRunnerLaunchFailure = (a: SpawnAttemptResult): boolean => {
+        if (a.spawnErrorCode) return true;
+        if (a.timedOut || a.cancelled || a.exitCode === 0 || a.stdout.trim() !== '') return false;
+        const err = a.stderr || '';
+        return err.includes('pig-sandbox-runner.py') && /(PermissionError|FileNotFoundError|errno 13|No such file|can't open file)/i.test(err);
+      };
+      for (let idx = 1; idx < candidates.length && (attempt.spawnErrorCode === 'ENOENT' || isRunnerLaunchFailure(attempt)); idx++) {
         const next = candidates[idx]!;
         const fallback = await runSpawnAttempt(next.exe, next.args, {
           cwd: sandboxPath,

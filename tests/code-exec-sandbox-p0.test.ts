@@ -119,7 +119,7 @@ describe('P0-2 code-exec sandbox network policy & memory cap', () => {
         if (pythonMissing(r)) return ctx.skip();
         expect(r.networkPolicy).toBe('deny');
         expect(r.stdout).not.toContain('REACHED');
-        expect(r.stdout).toContain('PIG_NETWORK_FORBIDDEN');
+        expect(r.stdout, JSON.stringify({ ok: r.ok, exitCode: r.exitCode, timedOut: r.timedOut, errorCode: r.errorCode, stderr: String(r.stderr || '').slice(0, 400) })).toContain('PIG_NETWORK_FORBIDDEN');
         // The launcher must be transparent to the program.
         expect(r.stdout).toContain('ARGV:a,b');
         expect(r.stdout).toContain('NAME:__main__');
