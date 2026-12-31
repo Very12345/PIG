@@ -1020,16 +1020,16 @@ export class PolicyEngine {
     const pObj = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
 
     // Duration 8 维：Once 最多核销 1 次；Task 绑定 taskId；Session 绑定 sessionId / 过期时间。
-    const reqTaskId = (typeof ctx.taskId === 'string' && ctx.taskId) || (typeof pObj.taskId === 'string' && pObj.taskId ? String(pObj.taskId) : undefined) || spec.taskId;
+    const reqTaskId = (typeof ctx.taskId === 'string' && ctx.taskId) || (typeof pObj.taskId === 'string' && pObj.taskId ? String(pObj.taskId) : undefined);
     if (dur.kind === 'Once' && (usage?.used_count ?? 0) >= 1) return fail();
+    if (spec.taskId && reqTaskId !== spec.taskId) return fail();
     if (dur.kind === 'Task') {
-      if (spec.taskId && ctx.taskId !== undefined && ctx.taskId !== spec.taskId) return fail();
       if (!reqTaskId) return fail();
       if (usage?.bound_task_id && usage.bound_task_id !== reqTaskId) return fail();
     }
     const reqSessionId = (typeof ctx.sessionId === 'string' && ctx.sessionId) || spec.sessionId;
     if (spec.sessionId && ctx.sessionId !== undefined && ctx.sessionId !== spec.sessionId) return fail();
-    if (usage?.bound_session_id && reqSessionId && usage.bound_session_id !== reqSessionId) return fail();
+    if ((dur.kind === 'Session' || spec.sessionId) && usage?.bound_session_id && usage.bound_session_id !== reqSessionId) return fail();
 
     let principalOk = false;
     const pId = principalIdOnly(principal);
@@ -1174,7 +1174,7 @@ export class PolicyEngine {
     const tokenDelta = numOrZero(ctx.tokenUsage ?? ctx.tokens ?? p.tokens ?? ctx.estimatedTokens);
     const costDelta = numOrZero(ctx.costUsdMicro ?? p.costUsdMicro);
     const energyDelta = numOrZero(ctx.energyWhMilli ?? p.energyWhMilli);
-    const taskId = (typeof ctx.taskId === 'string' && ctx.taskId) || (req.taskId ?? spec.taskId) || null;
+    const taskId = (typeof ctx.taskId === 'string' && ctx.taskId) || (typeof req.taskId === 'string' && req.taskId) || (typeof p.taskId === 'string' && p.taskId ? p.taskId : null);
     const sessionId = (typeof ctx.sessionId === 'string' && ctx.sessionId) || (req.sessionId ?? spec.sessionId) || null;
     const now = Date.now();
 
@@ -1195,13 +1195,16 @@ export class PolicyEngine {
         if (limits.maxConcurrent !== undefined && typeof ctx.activeCalls === 'number' && ctx.activeCalls >= limits.maxConcurrent) {
           return { ok: false, reason: 'maxConcurrent' };
         }
-        if (row.bound_task_id && taskId && row.bound_task_id !== taskId) return { ok: false, reason: 'task_binding_mismatch' };
-        if (row.bound_session_id && sessionId && row.bound_session_id !== sessionId) return { ok: false, reason: 'session_binding_mismatch' };
+        const bindTask = dur.kind === 'Task' || Boolean(spec.taskId);
+        const bindSession = dur.kind === 'Session' || Boolean(spec.sessionId);
+        if (spec.taskId && taskId !== spec.taskId) return { ok: false, reason: 'task_binding_mismatch' };
+        if (bindTask && row.bound_task_id && row.bound_task_id !== taskId) return { ok: false, reason: 'task_binding_mismatch' };
+        if (bindSession && row.bound_session_id && row.bound_session_id !== sessionId) return { ok: false, reason: 'session_binding_mismatch' };
         raw
           .prepare(
             'UPDATE grant_usage SET used_count = used_count + 1, calls = calls + 1, tokens = tokens + ?, cost_usd_micro = cost_usd_micro + ?, energy_wh_milli = energy_wh_milli + ?, bound_task_id = COALESCE(bound_task_id, ?), bound_session_id = COALESCE(bound_session_id, ?), updated_at = ? WHERE grant_id = ?',
           )
-          .run(tokenDelta, costDelta, energyDelta, taskId, sessionId, now, spec.grantId);
+          .run(tokenDelta, costDelta, energyDelta, bindTask ? taskId : null, bindSession ? sessionId : null, now, spec.grantId);
         return { ok: true };
       });
     } catch {
@@ -1362,7 +1365,8 @@ export class PolicyEngine {
       if (!anyScopeGrant && this.scopeGrantMatches(spec, req.principal, req.action, req.resource)) {
         anyScopeGrant = true;
       }
-      if (!this.grantMatches(spec, req.principal, req.action, req.resource, req.params, req.context).matches) continue;
+      const grantCtx = req.taskId && !(req.context && typeof req.context.taskId === 'string') ? { ...(req.context ?? {}), taskId: req.taskId } : req.context;
+      if (!this.grantMatches(spec, req.principal, req.action, req.resource, req.params, grantCtx).matches) continue;
       const opOk = this.checkOperationConstraints(spec, req.params, req.context);
       if (!matchedGrant || (opOk && !grantOpOk)) {
         matchedGrant = spec;

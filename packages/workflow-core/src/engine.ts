@@ -2944,6 +2944,8 @@ export class WorkflowEngine {
             signal: innerSignal,
             ...(targetNodeId ? { targetNodeId } : {}),
             caller: ctx.caller,
+            taskId,
+            context: { taskId, stepIndex, workflow: true },
             permitTicket,
             fencingToken: ctx.fencingToken,
             idempotencyKey: idemKey,

@@ -191,7 +191,11 @@ function getApprovalItems(rt: RuntimeLike): Array<Record<string, any>> {
 
 async function resolveApproval(rt: RuntimeLike, body: Record<string, any>): Promise<Record<string, any>> {
   const taskId = String(body.taskId || '');
-  const decision = String(body.decision || 'approve_once');
+  const rawDecision = body.decision ?? body.userDecision;
+  if (typeof rawDecision !== 'string' || !['approve_once', 'approve_task', 'approve_persistent', 'deny'].includes(rawDecision)) {
+    throw new PigException('PIG_INVALID_ARGUMENT', '显式 decision（approve_once / approve_task / approve_persistent / deny）必填', { retryable: false });
+  }
+  const decision: string = rawDecision;
   if (!taskId) throw new PigException('PIG_INVALID_ARGUMENT', 'taskId 必填');
   const t = rt.workflow.getTask(taskId);
   if (t.status !== 'paused_input_required') {
@@ -218,17 +222,29 @@ async function resolveApproval(rt: RuntimeLike, body: Record<string, any>): Prom
     ttlMs: 300_000,
   });
 
-  // Best-effort grant for task/persistent scope (never blocks immediate Once permit resume)
+  // Real Task/Persistent grant for subsequent calls (createdAt required by GrantSpecSchema); immediate resume uses Once permit.
+  let grantId: string | undefined;
+  let grantCreated = false;
+  let grantError: string | undefined;
   if (decision === 'approve_task' || decision === 'approve_persistent') {
+    const candidateGrantId = `ui_${decision}_${Date.now().toString(36)}_${globalThis.crypto.randomUUID().slice(0, 8)}`;
     try {
       rt.policy.addGrant({
-        grantId: `ui_${decision}_${Date.now().toString(36)}`,
-        principalPattern: { type: 'agent', id: '*' },
+        grantId: candidateGrantId,
+        principalPattern: '*',
         capability: action,
         resource: '*',
-        duration: decision === 'approve_persistent' ? '30d' : '1h',
-      });
-    } catch { /* schema-limited grant skipped; Once permit still resumes safely */ }
+        duration: decision === 'approve_persistent' ? 'Persistent' : 'Task',
+        createdAt: new Date().toISOString(),
+        ...(decision === 'approve_task' ? { taskId } : {}),
+      } as any);
+      grantId = candidateGrantId;
+      grantCreated = true;
+    } catch (err: any) {
+      grantId = undefined;
+      grantCreated = false;
+      grantError = String(err?.message ?? err);
+    }
   }
 
   const r = await rt.workflow.resumeTask(taskId, {
@@ -236,7 +252,15 @@ async function resolveApproval(rt: RuntimeLike, body: Record<string, any>): Prom
     userDecision: 'approve_once',
     permitTicket: permit.permitId,
   });
-  return { ok: true, decision, permitId: permit.permitId, status: r.status, result: r };
+  return {
+    ok: true,
+    decision,
+    permitId: permit.permitId,
+    ...(grantId ? { grantId } : {}),
+    ...(decision === 'approve_task' || decision === 'approve_persistent' ? { grantCreated, ...(grantError ? { grantError } : {}) } : {}),
+    status: r.status,
+    result: r,
+  };
 }
 
 /** 本地免模型意图识别：返回 null 表示需要交给通用 LLM。 */
@@ -928,10 +952,13 @@ export async function handleUiHttpRequest(
       if (method === 'POST' && pathname === '/v1/approvals/resolve') {
         const body = await readBody(req);
         if (body.sessionId && !body.taskId) {
-          const decision = String(body.decision || body.userDecision || 'approve_once');
-          const userDecision = decision === 'deny' ? 'deny' : (decision === 'approve_once' ? 'approve_once' : decision);
+          const rawDecision = body.decision ?? body.userDecision;
+          if (typeof rawDecision !== 'string' || !['approve_once', 'approve_task', 'approve_persistent', 'deny'].includes(rawDecision)) {
+            throw new PigException('PIG_INVALID_ARGUMENT', '显式 decision（approve_once / approve_task / approve_persistent / deny）必填', { retryable: false });
+          }
+          const decision = rawDecision;
           const r = await runtime.agent.resumeAgentTask(String(body.sessionId), {
-            userDecision,
+            userDecision: decision,
             ...(body.interruptId ? { interruptId: String(body.interruptId) } : {}),
             ...(body.permitTicket ? { permitTicket: body.permitTicket } : {}),
             caller: requestCaller(runtime, req),
