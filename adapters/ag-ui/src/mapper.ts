@@ -8,6 +8,16 @@ export type StreamChunkLike =
 
 export const CANCELLED_CODE = 'PIG_CANCELLED';
 
+export const AG_UI_PAUSE_STATUSES = new Set(['paused_checkpoint', 'paused_input_required', 'paused_auth_required', 'paused', 'uncertain']);
+
+export function isAgUiPauseStatus(status: unknown): status is string {
+  return typeof status === 'string' && AG_UI_PAUSE_STATUSES.has(status);
+}
+
+function normalizeAgUiInterruptStatus(status: string): string {
+  return status === 'paused' ? 'paused_checkpoint' : status;
+}
+
 export const INTERRUPT_DOWNGRADE_WARNING =
   'interrupt mapped to CUSTOM pig.interrupt (AG-UI native interrupt outcome not assumed; lossy)';
 
@@ -97,9 +107,13 @@ function mapInterrupt(chunk: StreamChunkLike, explicitStatus?: string): AgUiEven
   return event;
 }
 
-function mapRunEnd(chunk: StreamChunkLike, ctx: AgUiMapperContext): AgUiEvent {
+function mapRunEnd(
+  chunk: StreamChunkLike,
+  ctx: AgUiMapperContext,
+  opts?: { fallbackStatus?: string; nativeInterrupt?: boolean },
+): AgUiEvent {
   const p = asRecord(chunk.payload);
-  const status = extractStatus(chunk) ?? 'succeeded';
+  const status = extractStatus(chunk) ?? opts?.fallbackStatus ?? 'succeeded';
   if (status === 'cancelled') {
     return {
       type: 'RUN_ERROR',
@@ -125,6 +139,18 @@ function mapRunEnd(chunk: StreamChunkLike, ctx: AgUiMapperContext): AgUiEvent {
       threadId: ctx.threadId,
       runId: ctx.runId,
     };
+  }
+  if (isAgUiPauseStatus(status)) {
+    const st = normalizeAgUiInterruptStatus(status);
+    const native = opts?.nativeInterrupt ?? ctx.nativeInterrupt;
+    if (native) {
+      const withId = { ...p, id: p.id ?? p.interruptId ?? `end_${ctx.runId}_${chunk.chunkSeq ?? st}` };
+      return pigInterruptToAgUiRunFinished(ctx.threadId, ctx.runId, withId, st);
+    }
+    return mapTaskStatus(chunk, ctx, st);
+  }
+  if (status !== 'succeeded' && status !== 'completed') {
+    return mapTaskStatus(chunk, ctx, status);
   }
   return { type: 'RUN_FINISHED', threadId: ctx.threadId, runId: ctx.runId };
 }
@@ -191,7 +217,18 @@ export function streamChunkToAgUi(
       return mapProgress(chunk);
     }
 
-    case 'checkpoint_notice':
+    case 'checkpoint_notice': {
+      const st = extractStatus(chunk);
+      if (isAgUiPauseStatus(st)) {
+        const norm = normalizeAgUiInterruptStatus(st);
+        return [
+          { type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload },
+          mapTaskStatus(chunk, ctx, norm),
+        ];
+      }
+      return { type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload };
+    }
+
     case 'state_snapshot':
       return { type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload };
 
@@ -258,6 +295,7 @@ export class AgUiStreamMapper {
   private readonly context: AgUiMapperContext;
   private readonly nativeInterrupt: boolean;
   private lastStatus?: string;
+  private lastPauseStatusEmitted?: string;
 
   constructor(opts: AgUiMapperContext) {
     if (!opts || typeof opts.threadId !== 'string' || !opts.threadId) {
@@ -329,6 +367,7 @@ export class AgUiStreamMapper {
     switch (chunk.type) {
       case 'text_delta':
       case 'text_message_content': {
+        this.lastPauseStatusEmitted = undefined;
         const requestedId = typeof p.messageId === 'string' && p.messageId ? p.messageId : undefined;
         const messageId = requestedId ?? this.activeMessageId ?? this.allocateMessageId();
         const out: AgUiEvent[] = [];
@@ -433,6 +472,8 @@ export class AgUiStreamMapper {
           return [...this.closeAllToolCalls(), ...this.closeAllMessages(), pigInterruptToAgUiRunFinished(this.threadId, this.runId, chunk.payload, st)];
         }
         if (st && ['paused_input_required', 'paused_auth_required', 'uncertain', 'paused_checkpoint'].includes(st)) {
+          this.lastStatus = st;
+          this.lastPauseStatusEmitted = st;
           return [...this.closeAllMessages(), mapTaskStatus(chunk, this.context, st)];
         }
         if (st === 'cancelled') {
@@ -444,10 +485,36 @@ export class AgUiStreamMapper {
             mapRunEnd({ ...chunk, type: 'end' }, this.context),
           ];
         }
+        this.lastPauseStatusEmitted = undefined;
         return [mapProgress(chunk)];
       }
 
-      case 'checkpoint_notice':
+      case 'checkpoint_notice': {
+        const st = extractStatus(chunk);
+        if (isAgUiPauseStatus(st)) {
+          const norm = normalizeAgUiInterruptStatus(st);
+          this.lastStatus = norm;
+          if (this.nativeInterrupt) {
+            this.finished = true;
+            const snapEv = p.snapshot !== undefined ? [{ type: 'STATE_SNAPSHOT', snapshot: p.snapshot }] : [];
+            const withId = { ...p, id: p.id ?? p.interruptId ?? `chk_${this.runId}_${chunk.chunkSeq ?? norm}` };
+            return [
+              ...this.closeAllToolCalls(),
+              ...this.closeAllMessages(),
+              ...snapEv,
+              pigInterruptToAgUiRunFinished(this.threadId, this.runId, withId, norm),
+            ];
+          }
+          this.lastPauseStatusEmitted = norm;
+          return [
+            ...this.closeAllMessages(),
+            { type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload },
+            mapTaskStatus(chunk, this.context, norm),
+          ];
+        }
+        return [{ type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload }];
+      }
+
       case 'state_snapshot':
         return [{ type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload }];
 
@@ -478,6 +545,8 @@ export class AgUiStreamMapper {
       case 'status': {
         const st = extractStatus(chunk);
         this.lastStatus = st ?? this.lastStatus;
+        if (!isAgUiPauseStatus(st)) this.lastPauseStatusEmitted = undefined;
+        else this.lastPauseStatusEmitted = st;
         return st ? [...this.closeAllMessages(), mapTaskStatus(chunk, this.context, st)] : [mapTaskStatus(chunk, this.context)];
       }
 
@@ -497,9 +566,13 @@ export class AgUiStreamMapper {
       case 'end':
       case 'run_finished': {
         if (this.finished) return [];
+        const effStatus = extractStatus(chunk) ?? this.lastStatus ?? 'succeeded';
         this.finished = true;
-        const ev = mapRunEnd(chunk, this.context);
-        this.lastStatus = extractStatus(chunk) ?? 'succeeded';
+        this.lastStatus = effStatus;
+        if (isAgUiPauseStatus(effStatus) && !this.nativeInterrupt && this.lastPauseStatusEmitted === effStatus) {
+          return [...this.closeAllToolCalls(), ...this.closeAllMessages()];
+        }
+        const ev = mapRunEnd(chunk, this.context, { fallbackStatus: effStatus, nativeInterrupt: this.nativeInterrupt });
         return [
           ...this.closeAllToolCalls(),
           ...this.closeAllMessages(),
@@ -547,7 +620,11 @@ export function pigInterruptToAgUiInterrupt(payload: unknown, status?: string): 
       ? 'auth_required'
       : status === 'paused_input_required'
         ? 'input_required'
-        : 'human_approval';
+        : status === 'paused_checkpoint' || status === 'paused'
+          ? (typeof p.deferredReason === 'string' && p.deferredReason ? p.deferredReason : 'checkpoint_pause')
+          : status === 'uncertain'
+            ? 'uncertain_side_effect'
+            : 'human_approval';
   const message = typeof p.message === 'string' ? p.message : undefined;
   const toolCallId = typeof p.toolCallId === 'string' ? p.toolCallId : undefined;
   return {
@@ -557,6 +634,7 @@ export function pigInterruptToAgUiInterrupt(payload: unknown, status?: string): 
     ...(toolCallId ? { toolCallId } : {}),
     metadata: {
       ...(status ? { pigStatus: status } : {}),
+      ...(typeof p.deferredReason === 'string' ? { deferredReason: p.deferredReason } : {}),
       ...(p.category !== undefined ? { category: p.category } : {}),
       pigPayload: payload ?? null,
     },

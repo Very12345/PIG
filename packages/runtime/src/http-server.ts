@@ -10,7 +10,7 @@ import { isTrustedRevocationIssuer, revokeTokenAndGossipOnRuntime, relayNewRevoc
 import type { NodeRuntime } from './node-runtime.js';
 import { McpServerBridge } from '@pig/adapter-mcp';
 import { A2AJsonRpcAdapter, isA2aV1Method, a2aV1ErrorResponse, A2A_V1_ERROR_CODE } from '@pig/adapter-a2a';
-import { AgUiStreamMapper } from '@pig/adapter-ag-ui';
+import { AgUiStreamMapper, isAgUiPauseStatus } from '@pig/adapter-ag-ui';
 import { handleUiHttpRequest } from './ui-api.js';
 import { handleEcosystemHttpRequest, isLoopbackRequest, requiredScopeForRequest } from './ecosystem-api.js';
 
@@ -735,6 +735,15 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         }
         for (const ev of pendingEvents.splice(0)) sendEvent(ev);
         live = true;
+        if (!mapper.isFinished && isAgUiPauseStatus(task.status) && mapper.currentStatus !== task.status) {
+          const curStatus = String(task.status);
+          const reconnectChunk = curStatus === 'paused_checkpoint'
+            ? { streamId: `${taskId}:${task.attemptId || ''}`, chunkSeq: 0, type: 'checkpoint_notice', taskId, status: curStatus, payload: { status: curStatus, deferredReason: task.deferredReason, checkpointRef: task.checkpointRef } }
+            : { streamId: `${taskId}:${task.attemptId || ''}`, chunkSeq: 0, type: 'interrupt', taskId, status: curStatus, payload: { status: curStatus, interruptId: task.interruptId, reason: curStatus } };
+          try {
+            for (const ev of mapper.mapChunk(reconnectChunk as any)) sendEvent(ev);
+          } catch { /* ignore reconnect snapshot mapping errors */ }
+        }
         sseClients.add(res);
         let closed = false;
         const pingTimer = setInterval(() => {

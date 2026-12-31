@@ -9,6 +9,8 @@ export {
   pigInterruptToAgUiInterrupt,
   pigInterruptToAgUiRunFinished,
   agUiResumeEntriesToPig,
+  isAgUiPauseStatus,
+  AG_UI_PAUSE_STATUSES,
 } from './mapper.js';
 export type { StreamChunkLike } from './mapper.js';
 export { validateAgUiEvent } from './spec.js';
