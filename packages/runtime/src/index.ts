@@ -30,6 +30,8 @@ export { McpExternalServerManager } from './mcp-external-manager.js';
 export type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 export { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
 export type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
+export { fetchAndroidBridgeNotifications } from './android-notification-bridge-client.js';
+export type { AndroidNotificationBridgePullOptions, AndroidNotificationBridgePullResult, S09BridgeNotification } from './android-notification-bridge-client.js';
 
 // Official Core / extension exports (2026-12-25 Core gap completion pass)
 export * from './chat-core.js';

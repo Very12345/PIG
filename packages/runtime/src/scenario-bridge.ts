@@ -18,6 +18,7 @@ import { makePinnedRef } from '@pig/data-core';
 import { defaultDeliveryClass } from './capability.js';
 import { computeMatrixAcceptance } from './matrix-acceptance.js';
 import { runOfflineAndRecoveryFaultProbes } from './fault-injection-probes.js';
+import { fetchAndroidBridgeNotifications } from './android-notification-bridge-client.js';
 
 export interface ScenarioBridgeEngineOptions {
   runtime: any;
@@ -3094,16 +3095,43 @@ export class ScenarioBridgeEngine {
           {
             ...m0,
             run: async (ctx) => {
-              const usingDefault = !Array.isArray(ctx.input.notifications);
-              const rawList: any[] = usingDefault
-                ? [
-                    { key: 'wx-1', app: 'com.tencent.mm', conversationId: '导师-张老师', sender: '张老师', text: '明天组会提前到 9:30，记得带实验数据' },
-                    { key: 'wx-1', app: 'com.tencent.mm', conversationId: '导师-张老师', sender: '张老师', text: '明天组会提前到 9:30，请把冷原子实验曲线也带上（更新）' },
-                    { key: 'wx-2', app: 'com.tencent.mm', conversationId: '量子光学课题组群', sender: '李同学', text: '光学平台已经预留到周五下午' },
-                    { key: 'wx-3', app: 'com.tencent.mm', conversationId: '量子光学课题组群', sender: '王同学', text: '激光器维护窗口在周六上午' },
-                    { key: 'other-1', app: 'com.other.app', conversationId: '陌生营销号', sender: '广告', text: '不应入库的未勾选 App 通知' },
-                  ]
-                : ctx.input.notifications;
+              const explicitNotifications = Array.isArray(ctx.input.notifications);
+              const bridgeInput = ctx.input.androidNotificationBridge && typeof ctx.input.androidNotificationBridge === 'object' && !Array.isArray(ctx.input.androidNotificationBridge)
+                ? ctx.input.androidNotificationBridge as Record<string, unknown>
+                : undefined;
+              const usingBridge = !explicitNotifications && Boolean(bridgeInput);
+              const usingDefault = !explicitNotifications && !usingBridge;
+              let bridgePullInfo: Record<string, unknown> | undefined;
+              let rawList: any[];
+              if (explicitNotifications) {
+                rawList = ctx.input.notifications as any[];
+              } else if (usingBridge) {
+                // Never fall back to built-in demo notifications when loopback bridge pull fails: throw -> step failed, downstream blocked.
+                const pull = await fetchAndroidBridgeNotifications({
+                  bridgeUrl: String(bridgeInput!.bridgeUrl || ''),
+                  bearerToken: String(bridgeInput!.bearerToken || ''),
+                  ...(Array.isArray(bridgeInput!.packageNames) ? { packageNames: bridgeInput!.packageNames.map(String) } : {}),
+                  ...(bridgeInput!.packageFilter !== undefined ? { packageFilter: String(bridgeInput!.packageFilter) } : {}),
+                  ...(bridgeInput!.limit !== undefined ? { limit: Number(bridgeInput!.limit) } : {}),
+                  ...(bridgeInput!.timeoutMs !== undefined ? { timeoutMs: Number(bridgeInput!.timeoutMs) } : {}),
+                });
+                rawList = pull.notifications;
+                bridgePullInfo = {
+                  bridgeBaseUrl: pull.bridgeBaseUrl,
+                  fetchedAtMs: pull.fetchedAtMs,
+                  transportVerified: pull.transportVerified,
+                  physicalDeviceSourceVerified: false,
+                  stats: pull.stats,
+                };
+              } else {
+                rawList = [
+                  { key: 'wx-1', app: 'com.tencent.mm', conversationId: '导师-张老师', sender: '张老师', text: '明天组会提前到 9:30，记得带实验数据' },
+                  { key: 'wx-1', app: 'com.tencent.mm', conversationId: '导师-张老师', sender: '张老师', text: '明天组会提前到 9:30，请把冷原子实验曲线也带上（更新）' },
+                  { key: 'wx-2', app: 'com.tencent.mm', conversationId: '量子光学课题组群', sender: '李同学', text: '光学平台已经预留到周五下午' },
+                  { key: 'wx-3', app: 'com.tencent.mm', conversationId: '量子光学课题组群', sender: '王同学', text: '激光器维护窗口在周六上午' },
+                  { key: 'other-1', app: 'com.other.app', conversationId: '陌生营销号', sender: '广告', text: '不应入库的未勾选 App 通知' },
+                ];
+              }
               const allowedApps: string[] = Array.isArray(ctx.input.allowedApps) ? ctx.input.allowedApps.map(String) : ['com.tencent.mm'];
               const byKey = new Map<string, any>();
               let filteredOut = 0;
@@ -3136,13 +3164,19 @@ export class ScenarioBridgeEngine {
                   filteredOutAppsCount: filteredOut,
                   dataFlowPolicy: 'owned_nodes_only_local_rule_summary',
                   cacheObjectId: obj.objectId,
-                  sourceMode: usingDefault ? 'notification_demo_fixture' : 'caller_notifications',
+                  sourceMode: usingDefault ? 'notification_demo_fixture' : usingBridge ? 'android_bridge_loopback_pull' : 'caller_notifications',
+                  ...(bridgePullInfo ? { androidBridge: bridgePullInfo, physicalDeviceSourceVerified: false } : {}),
                 },
                 capabilityId: 'internal:data.createObject',
                 providerType: 'core_internal',
                 deliveryClass: 'official_core',
-                mockOrFixture: usingDefault,
-                mockLabels: usingDefault ? ['wechat-notification-demo-fixture'] : [],
+                // Loopback HTTP pull proves transport only, not physical WeChat origin: keep conservative non-autonomous label.
+                mockOrFixture: usingDefault || usingBridge,
+                mockLabels: usingDefault
+                  ? ['wechat-notification-demo-fixture']
+                  : usingBridge
+                    ? ['loopback-bridge-pull-device-origin-unverified']
+                    : [],
               };
             },
           },
