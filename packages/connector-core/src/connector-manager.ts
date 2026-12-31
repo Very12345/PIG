@@ -13,6 +13,7 @@ import {
   validateJsonSchema,
 } from './utils.js';
 import { TierPConnectorHost } from './tier-p-host.js';
+import { SubprocessTierWHost } from './tier-w-subprocess-host.js';
 import type { PackageVerifier } from './package-verifier.js';
 import { verifyPackageDir } from './package-verifier.js';
 import { TIER_P_CHILD_SOURCE } from './tier-p-child.js';
@@ -148,7 +149,7 @@ export class ConnectorManager {
   private versionModules = new Map<string, Map<string, ConnectorModule>>();
   private installedVersionDirs = new Map<string, Map<string, string>>();
   private versionEntryPaths = new Map<string, Map<string, string>>();
-  private versionHosts = new Map<string, Map<string, TierPConnectorHost>>();
+  private versionHosts = new Map<string, Map<string, TierPConnectorHost | SubprocessTierWHost>>();
   private stagedRecords = new Map<string, StagedConnectorRecord>();
   private autoUpdateHolds = new Map<string, boolean>();
   private badVersions = new Map<string, Set<string>>();
@@ -619,8 +620,8 @@ export class ConnectorManager {
     if (manifest.connectorId !== connectorId) {
       throw new PigException('PIG_INVALID_ARGUMENT', `stageConnector manifest.connectorId (${manifest.connectorId}) 与目标 (${connectorId}) 不一致`);
     }
-    if (String(manifest.sandboxTier ?? '').toUpperCase() === 'W') {
-      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Tier-W (WASM) 连接器缺少安全的白名单 WASM Host 沙箱实现，不支持安装/执行，已拒绝', {
+    if (String(manifest.sandboxTier ?? '').toUpperCase() === 'W' && !this.resolveWasmEntry(srcDir, manifest)) {
+      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Tier-W (WASM) 连接器缺少有效 .wasm 二进制入口（拒绝以 JS 冒充 WASM 加载），已拒绝', {
         details: { connectorId, sandboxTier: 'W', code: 'TIER_W_UNSUPPORTED' },
       });
     }
@@ -694,6 +695,27 @@ export class ConnectorManager {
     throw new PigException('PIG_NOT_FOUND', `在目录 ${codeDir} 中找不到 connector 入口文件 (connector.mjs/index.mjs)`);
   }
 
+  /** Return absolute path of a real `.wasm` binary entry (with \0asm magic), or null for JS/missing entries. */
+  private resolveWasmEntry(codeDir: string, manifest: Record<string, any>): string | null {
+    const candidates = [
+      typeof manifest.wasmEntry === 'string' ? manifest.wasmEntry : undefined,
+      typeof manifest.entry === 'string' && manifest.entry.endsWith('.wasm') ? manifest.entry : undefined,
+      typeof manifest.entryFile === 'string' && manifest.entryFile.endsWith('.wasm') ? manifest.entryFile : undefined,
+      typeof manifest.main === 'string' && manifest.main.endsWith('.wasm') ? manifest.main : undefined,
+      'connector.wasm',
+      'module.wasm',
+    ].filter((x): x is string => typeof x === 'string' && x.endsWith('.wasm'));
+    for (const rel of candidates) {
+      const full = path.resolve(codeDir, rel);
+      const relative = path.relative(path.resolve(codeDir), full);
+      if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+      const buf = fs.readFileSync(full);
+      if (buf.length >= 8 && buf[0] === 0x00 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d) return full;
+    }
+    return null;
+  }
+
   private ensureChildRunner(): string {
     if (this.childRunnerPath && fs.existsSync(this.childRunnerPath)) return this.childRunnerPath;
     const dir = path.join(this.baseDir, '.runtime');
@@ -710,7 +732,7 @@ export class ConnectorManager {
     codeDir: string,
     connectorId: string,
     manifestHint?: Record<string, any>,
-  ): Promise<{ module: ConnectorModule; entryPath: string; host?: TierPConnectorHost; native: boolean }> {
+  ): Promise<{ module: ConnectorModule; entryPath: string; host?: TierPConnectorHost | SubprocessTierWHost; native: boolean }> {
     let diskManifest: Record<string, any> = {};
     try {
       const mfPath = path.join(codeDir, 'manifest.json');
@@ -723,9 +745,82 @@ export class ConnectorManager {
     this.assertNotRevoked(connectorId, mergedHint);
 
     if (declaredTier === 'W') {
-      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Tier-W 声明的连接器无法在无安全 WASM 白名单沙箱的情况下执行 JS，拒绝加载', {
-        details: { connectorId, sandboxTier: 'W', code: 'TIER_W_UNSUPPORTED' },
+      const wasmEntry = this.resolveWasmEntry(codeDir, mergedHint);
+      if (!wasmEntry) {
+        throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Tier-W 声明的连接器只有 JS 入口而非有效 .wasm 二进制，拒绝加载', {
+          details: { connectorId, sandboxTier: 'W', code: 'TIER_W_UNSUPPORTED' },
+        });
+      }
+      const host = new SubprocessTierWHost({
+        wasmPath: wasmEntry,
+        runnerDir: path.join(this.baseDir, '.runtime'),
+        memoryMaxPages: Number(mergedHint.wasmMemoryMaxPages) > 0 ? Number(mergedHint.wasmMemoryMaxPages) : 16,
+        allowedHostImports: Array.isArray(mergedHint.allowedHostImports) ? mergedHint.allowedHostImports.map(String) : [],
+        kvSnapshot: mergedHint.wasmKvPreload && typeof mergedHint.wasmKvPreload === 'object' ? mergedHint.wasmKvPreload : {},
+        maxHostCalls: Number(mergedHint.wasmMaxHostCalls) > 0 ? Number(mergedHint.wasmMaxHostCalls) : 128,
+        defaultTimeoutMs: Number(mergedHint.timeoutMsDefault) > 0 ? Number(mergedHint.timeoutMsDefault) : 10_000,
       });
+      try {
+        await host.init();
+        const rawOps = Array.isArray(mergedHint.operations) ? mergedHint.operations : [];
+        const operations = rawOps.map((op: any) => ({
+          riskClass: 'read_only',
+          requiredPermissions: [],
+          idempotent: true,
+          networkDependency: 'offline_capable',
+          timeoutMsDefault: 10_000,
+          ...(op && typeof op === 'object' ? op : {}),
+        }));
+        const parsed = ConnectorContractSpecSchema.parse({
+          contractVersion: '1.0',
+          kind: 'api',
+          platforms: [],
+          capabilities: [],
+          auth: { authType: 'none', credentialSlots: [] },
+          errorTaxonomy: {},
+          riskClass: 'read_only',
+          networkDependency: 'offline_capable',
+          ...mergedHint,
+          connectorId,
+          sandboxTier: 'W',
+          version: String(mergedHint.version ?? '0.1.0'),
+          operations,
+          events: Array.isArray(mergedHint.events) ? mergedHint.events : [],
+        }) as ConnectorContractSpec;
+        const spec: ConnectorContractSpec = { ...parsed, sandboxTier: 'W', permissionsDigest: computePermissionsDigest(parsed) } as ConnectorContractSpec;
+        const hostForExec = host;
+        const timeoutFallback = Number(mergedHint.timeoutMsDefault) > 0 ? Number(mergedHint.timeoutMsDefault) : 10_000;
+        const module: ConnectorModule = {
+          spec,
+          execute: async (ctx, opId, input) => {
+            const rawOp = rawOps.find((o: any) => o && o.opId === opId);
+            const exportName = String(rawOp?.wasmExport ?? mergedHint.wasmExports?.[opId] ?? mergedHint.wasmExport ?? opId);
+            const opDef = spec.operations.find((o) => o.opId === opId);
+            const timeoutMs = Number((ctx as any)?.timeoutMs) > 0 ? Number((ctx as any).timeoutMs) : (Number(opDef?.timeoutMsDefault) > 0 ? Number(opDef?.timeoutMsDefault) : timeoutFallback);
+            const numericArgs = Array.isArray(input) ? input.map(Number) : Array.isArray(input?.args) ? input.args.map(Number) : [];
+            const out = await hostForExec.callExport(exportName, numericArgs, { timeoutMs });
+            return {
+              ok: true,
+              output: {
+                value: out.value ?? null,
+                hostCalls: out.hostCalls,
+                logs: out.logs,
+                writes: out.writes,
+                childPid: out.childPid,
+                pidDistinctFromMain: Number(out.childPid) !== process.pid,
+              },
+            };
+          },
+        };
+        return { module, entryPath: wasmEntry, host, native: false };
+      } catch (err: any) {
+        try { await host.close(); } catch { /* ignore */ }
+        if (err instanceof PigException && err.code === 'PIG_FORBIDDEN') throw err;
+        if (err instanceof PigException && err.code === 'PIG_INVALID_ARGUMENT') throw err;
+        throw new PigException('PIG_INVALID_ARGUMENT', `Tier-W WASM 沙箱加载失败: ${String(err?.message || err).slice(0, 300)}`, {
+          details: { connectorId, tier: 'W', sandboxTier: 'W' },
+        });
+      }
     }
 
     const entryPath = this.resolveModuleEntry(codeDir, mergedHint);
@@ -903,7 +998,7 @@ export class ConnectorManager {
     mod: ConnectorModule,
     versionDir: string,
     entryPath: string,
-    host?: TierPConnectorHost,
+    host?: TierPConnectorHost | SubprocessTierWHost,
     native = false,
   ): void {
     if (!this.versionModules.has(connectorId)) this.versionModules.set(connectorId, new Map());
@@ -932,8 +1027,8 @@ export class ConnectorManager {
     const autoApproval = opts?.autoApproval?.mode === 'policy_whitelist' ? opts.autoApproval : undefined;
     const declaredTier = String(staged.manifest.sandboxTier ?? '').toUpperCase();
 
-    if (declaredTier === 'W') {
-      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Tier-W 声明的连接器缺少安全 WASM 沙箱宿主，不支持安装/执行', {
+    if (declaredTier === 'W' && !this.resolveWasmEntry(staged.codeDir, staged.manifest)) {
+      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Tier-W 声明的连接器缺少有效 .wasm 二进制入口，不支持安装/执行', {
         details: { connectorId, code: 'TIER_W_UNSUPPORTED' },
       });
     }
@@ -984,7 +1079,7 @@ export class ConnectorManager {
     fs.cpSync(staged.codeDir, tmpVersionDir, { recursive: true, filter: (src) => path.basename(src) !== 'stage-record.json' });
     fs.renameSync(tmpVersionDir, versionDir);
 
-    let loaded: { module: ConnectorModule; entryPath: string; host?: TierPConnectorHost; native: boolean };
+    let loaded: { module: ConnectorModule; entryPath: string; host?: TierPConnectorHost | SubprocessTierWHost; native: boolean };
     try {
       // Load & initialize from immutable versionDir (child process for external/P, main import only for whitelisted N).
       loaded = await this.loadModuleFromDir(versionDir, connectorId, { ...staged.manifest, version });
@@ -1778,7 +1873,7 @@ export class ConnectorManager {
 
   async close(): Promise<void> {
     await this.stopEvents();
-    const seenHosts = new Set<TierPConnectorHost>();
+    const seenHosts = new Set<TierPConnectorHost | SubprocessTierWHost>();
     for (const host of this.externalHosts.values()) seenHosts.add(host);
     for (const byVer of this.versionHosts.values()) for (const h of byVer.values()) seenHosts.add(h);
     for (const h of seenHosts) {

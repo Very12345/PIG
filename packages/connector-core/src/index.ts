@@ -56,3 +56,6 @@ export {
 } from './builtin/index.js';
 export type { BuiltinConnectorsOptions } from './builtin/index.js';
 export type { FileLocalConnectorOptions, IcsParseOptions, ParseScheduleInput, CampusConnectorOptions, CampusPlatform } from './builtin/index.js';
+
+export { SubprocessTierWHost, KNOWN_WASM_HOST_IMPORTS } from './tier-w-subprocess-host.js';
+export type { SubprocessTierWHostOptions } from './tier-w-subprocess-host.js';
