@@ -141,7 +141,7 @@ PIG 不追求：万能单一 Agent；所有设备安装完整系统；所有设�
 1. **语义**：不承诺跨网络传输 exactly-once，采用**至少一次投递 + 消费端幂等去重（逻辑效果一次）**；提供 `withInboxTx` 使内部 SQLite 业务写与 Inbox 完成标记同事务提交。
 2. **Inbox**：业务 handler 成功后才原子写入 `delivered` 标记（绝不在业务执行前先占完成坑）；失败指数退避重试（默认 3 次）后入持久 DLQ；启动时 `recoverPendingDeliveries()` 恢复未完成的 pending 投递。外部不能靠伪造不同 `consumerId` 绕过同一订阅的 `eventId` 去重。
 3. **Outbox**：业务状态与待发事件同事务入 Outbox；后台自动投递器支持目标 URL 路由、10s 请求超时与单飞锁安全释放、跨节点签名头注入、指数退避与重试上限进 DLQ。`onIngest` 业务处理失败时不返回成功 ACK（HTTP 全失败返回 503），防止发送方误标已送达。
-4. **DLQ 与空洞补拉**：提供 `listDlq` / `replayDlq`（含 HTTP 管理接口）与基于 `source + sequence` 的 `getMissingRanges` / `requestMissingEvents` 区间空洞登记和补拉接口。
+4. **DLQ 与空洞补拉**：提供 `listDlq` / `replayDlq`（含 HTTP 管理接口）与基于 `source + sequence` 的 `getMissingRanges` / `requestMissingEvents` 区间空洞登记和补拉接口。DLQ 重试/重放一致性已由 F-75 加固：`retryInbox` 对 `'dlq'` 行先原子重置 `'pending'` 再真实派发（此前 `deliverSubscription` 遇 `'dlq'` 直接返回导致永久空转失败）；`replayDlq` 对 inbox 条目不再预删 `event_dlq`（交由投递成功确认 `markInboxDeliveredTx` 原子清除），无活跃匹配订阅的条目原样保留在 DLQ 并计入 `skippedNoSubscriber`（修复此前先删 DLQ 再发现无订阅导致“DLQ 消失 + 永久 pending 孤儿”）；`listDlq` 补齐 `id`/`type` 过滤（HTTP `?type=` 生效）；`replayDlq` 严格拒绝未知 filter 键与空 `{}`/无目标字段的隐式全量重放（须显式传目标字段或 `{ all: true }`，防 `{ id: ... }` 被忽略后静默重放全库上万条 DLQ）。
 
 ---
 

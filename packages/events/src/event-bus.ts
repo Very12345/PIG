@@ -227,17 +227,22 @@ export interface DlqEntry {
 }
 
 export interface DlqFilter {
+  id?: string;
   origin?: 'outbox' | 'inbox';
   consumerId?: string;
   eventId?: string;
+  type?: string;
   limit?: number;
   offset?: number;
 }
+
+export type ReplayDlqFilter = DlqFilter & { all?: boolean };
 
 export interface ReplayDlqResult {
   replayed: number;
   delivered: number;
   failed: number;
+  skippedNoSubscriber: number;
 }
 
 export interface MissingRange {
@@ -746,12 +751,20 @@ export class EventBus {
   async retryInbox(consumerId: string, eventId: string): Promise<boolean> {
     const row = this.getInboxRow(consumerId, eventId);
     if (!row || row.status === 'delivered' || !row.payload_json) return false;
-    this.raw
-      .prepare(`UPDATE event_inbox SET next_retry_at = 0 WHERE consumer_id = ? AND event_id = ?`)
-      .run(consumerId, eventId);
+    if (row.status === 'dlq') {
+      this.runTx(() => {
+        this.raw
+          .prepare(`UPDATE event_inbox SET status = 'pending', attempts = 0, next_retry_at = 0, last_error = NULL WHERE consumer_id = ? AND event_id = ? AND status = 'dlq'`)
+          .run(consumerId, eventId);
+      });
+    } else {
+      this.raw
+        .prepare(`UPDATE event_inbox SET next_retry_at = 0 WHERE consumer_id = ? AND event_id = ?`)
+        .run(consumerId, eventId);
+    }
     const event = JSON.parse(row.payload_json) as CloudEvent;
     for (const sub of this.subscriptions.values()) {
-      if (sub.consumerId === consumerId && this.matches(sub.pattern, event.type)) {
+      if (sub.consumerId === consumerId && sub.active && this.matches(sub.pattern, event.type)) {
         await this.deliverSubscription(sub, event);
       }
     }
@@ -1453,6 +1466,14 @@ export class EventBus {
       conds.push('event_id = ?');
       args.push(opts.eventId);
     }
+    if (opts?.id) {
+      conds.push('dlq_id = ?');
+      args.push(opts.id);
+    }
+    if (opts?.type) {
+      conds.push('type = ?');
+      args.push(opts.type);
+    }
     const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
     const limit = Math.max(1, Math.min(10_000, Math.floor(opts?.limit ?? 500)));
     const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
@@ -1488,35 +1509,104 @@ export class EventBus {
    * 重放 DLQ：重置 attempts=0、清出 event_dlq，并立即触发重投（Outbox 走 flushOutbox，Inbox 重新派发给活跃订阅）。
    * 支持传 dlq id 字符串（如 `outbox:<eventId>` 或 `inbox:<consumerId>:<eventId>`）、eventId 字符串或 DlqFilter 过滤。
    */
-  async replayDlq(idOrFilter?: string | DlqFilter): Promise<ReplayDlqResult> {
+  async replayDlq(idOrFilter?: string | ReplayDlqFilter): Promise<ReplayDlqResult> {
     this.syncOutboxDlqTable();
-    let filter: DlqFilter = {};
+    let filter: ReplayDlqFilter = {};
+    let limit = 10_000;
+    let offset = 0;
     if (typeof idOrFilter === 'string') {
+      if (!idOrFilter.trim()) throw new PigException('PIG_INVALID_ARGUMENT', 'replayDlq id string must be non-empty', { retryable: false });
       const exact = this.listDlq({ limit: 10_000 }).find(
         (e) => e.id === idOrFilter || e.eventId === idOrFilter,
       );
-      if (exact) filter = { eventId: exact.eventId, consumerId: exact.consumerId ?? undefined, origin: exact.origin };
-      else filter = { eventId: idOrFilter };
+      if (exact) {
+        filter = {
+          eventId: exact.eventId,
+          ...(exact.consumerId !== null && exact.consumerId !== undefined ? { consumerId: exact.consumerId } : {}),
+          origin: exact.origin,
+        };
+      } else {
+        filter = { eventId: idOrFilter };
+      }
+    } else if (idOrFilter !== undefined && idOrFilter !== null) {
+      if (typeof idOrFilter !== 'object' || Array.isArray(idOrFilter)) {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'replayDlq filter must be an object or dlq/event id string', { retryable: false });
+      }
+      const allowedKeys = new Set(['id', 'origin', 'consumerId', 'eventId', 'type', 'limit', 'offset', 'all']);
+      for (const k of Object.keys(idOrFilter)) {
+        if (!allowedKeys.has(k)) {
+          throw new PigException('PIG_INVALID_ARGUMENT', `Unknown replayDlq filter key: ${k}`, { retryable: false });
+        }
+      }
+      if (idOrFilter.origin !== undefined && idOrFilter.origin !== 'outbox' && idOrFilter.origin !== 'inbox') {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'replayDlq origin must be outbox or inbox', { retryable: false });
+      }
+      for (const sk of ['id', 'consumerId', 'eventId', 'type'] as const) {
+        const v = idOrFilter[sk];
+        if (v !== undefined && (typeof v !== 'string' || !v)) {
+          throw new PigException('PIG_INVALID_ARGUMENT', `replayDlq ${sk} must be a non-empty string`, { retryable: false });
+        }
+      }
+      if (idOrFilter.limit !== undefined) {
+        if (!Number.isInteger(idOrFilter.limit) || idOrFilter.limit < 1 || idOrFilter.limit > 10_000) {
+          throw new PigException('PIG_INVALID_ARGUMENT', 'replayDlq limit must be an integer in 1..10000', { retryable: false });
+        }
+        limit = idOrFilter.limit;
+      }
+      if (idOrFilter.offset !== undefined) {
+        if (!Number.isInteger(idOrFilter.offset) || idOrFilter.offset < 0) {
+          throw new PigException('PIG_INVALID_ARGUMENT', 'replayDlq offset must be a non-negative integer', { retryable: false });
+        }
+        offset = idOrFilter.offset;
+      }
+      const hasTarget = ['id', 'origin', 'consumerId', 'eventId', 'type'].some((k) => {
+        const v = (idOrFilter as Record<string, unknown>)[k];
+        return typeof v === 'string' && v.length > 0;
+      });
+      if (!hasTarget && idOrFilter.all !== true) {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'replayDlq requires an explicit id/filter field or explicit all:true for bulk replay', { retryable: false });
+      }
+      filter = { ...idOrFilter };
     } else {
-      filter = idOrFilter ?? {};
+      throw new PigException('PIG_INVALID_ARGUMENT', 'replayDlq requires explicit filter/id or { all: true } (no implicit full DLQ replay)', { retryable: false });
     }
 
-    const entries = this.listDlq({ ...filter, limit: 10_000 });
-    const result: ReplayDlqResult = { replayed: entries.length, delivered: 0, failed: 0 };
+    const { id, type, ...restFilter } = filter;
+    const listOpts: DlqFilter = { ...restFilter, limit, offset };
+    if (id) listOpts.id = id;
+    if (type) listOpts.type = type;
+    const entries = this.listDlq(listOpts);
+    const result: ReplayDlqResult = { replayed: 0, delivered: 0, failed: 0, skippedNoSubscriber: 0 };
     const outboxIds: string[] = [];
     const inboxTasks: Array<Promise<void>> = [];
 
+    // Precompute active matching subscriptions before mutating any inbox/DLQ row.
+    const inboxPlan = entries
+      .filter((e) => e.origin === 'inbox' && e.consumerId && e.event)
+      .map((entry) => {
+        const ev = entry.event!;
+        const subs = [...this.subscriptions.values()].filter(
+          (s) => s.consumerId === entry.consumerId && s.active && this.matches(s.pattern, ev.type),
+        );
+        return { entry, ev, subs };
+      });
+    const dispatchableIds = new Set(
+      inboxPlan.filter((p) => p.subs.length > 0).map((p) => p.entry.id),
+    );
+
     this.runTx(() => {
       for (const entry of entries) {
-        this.raw.prepare('DELETE FROM event_dlq WHERE dlq_id = ?').run(entry.id);
         if (entry.origin === 'outbox') {
+          this.raw.prepare('DELETE FROM event_dlq WHERE dlq_id = ?').run(entry.id);
           this.raw
             .prepare(
               `UPDATE event_outbox SET status = 'pending', attempts = 0, next_attempt_at = ? WHERE event_id = ?`,
             )
             .run(Date.now(), entry.eventId);
           outboxIds.push(entry.eventId);
-        } else if (entry.consumerId) {
+        } else if (entry.consumerId && dispatchableIds.has(entry.id)) {
+          // Keep the event_dlq row until delivery succeeds: markInboxDeliveredTx deletes it atomically on ACK,
+          // so a failed redelivery or crash never loses the DLQ audit record.
           this.raw
             .prepare(
               `UPDATE event_inbox SET status = 'pending', attempts = 0, next_retry_at = ?, last_error = NULL WHERE consumer_id = ? AND event_id = ?`,
@@ -1525,6 +1615,9 @@ export class EventBus {
         }
       }
     });
+
+    result.replayed = outboxIds.length + dispatchableIds.size;
+    result.skippedNoSubscriber = inboxPlan.length - dispatchableIds.size;
 
     if (outboxIds.length > 0) {
       await this.flushOutbox({});
@@ -1535,12 +1628,8 @@ export class EventBus {
       }
     }
 
-    for (const entry of entries) {
-      if (entry.origin !== 'inbox' || !entry.consumerId || !entry.event) continue;
-      const ev = entry.event;
-      const subs = [...this.subscriptions.values()].filter(
-        (s) => s.consumerId === entry.consumerId && s.active && this.matches(s.pattern, ev.type),
-      );
+    for (const { entry, ev, subs } of inboxPlan) {
+      if (!dispatchableIds.has(entry.id)) continue;
       inboxTasks.push(
         (async () => {
           await Promise.all(subs.map((s) => Promise.resolve(this.deliverSubscription(s, ev))));
