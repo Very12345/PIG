@@ -1,5 +1,5 @@
 {
-  "startedAt": "2026-12-31T04:27:56.759Z",
+  "startedAt": "2026-12-31T04:43:32.768Z",
   "node": "v24.22.1",
   "uiSync": {
     "uiCode": 0,
@@ -11,7 +11,7 @@
   },
   "lintPrivacy": {
     "code": 0,
-    "tail": "[lint-privacy] OK (4436 candidate files checked, 0 privacy leaks)"
+    "tail": "[lint-privacy] OK (4437 candidate files checked, 0 privacy leaks)"
   },
   "lintEslint": {
     "code": 0,
@@ -23,14 +23,14 @@
   },
   "build": {
     "code": 0,
-    "tail": "units/embedding-bge build$ tsc -p tsconfig.json\npackages/vault build: Done\nunits/ocr-contract build$ tsc -p tsconfig.json\nunits/asr-paraformer build: Done\nunits/power-pc build$ tsc -p tsconfig.json\nunits/code-exec build: Done\npackages/policy build$ tsc -p tsconfig.json\nunits/embedding-bge build: Done\npackages/calc-core build$ tsc -p tsconfig.json\nunits/ocr-contract build: Done\npackages/context build$ tsc -p tsconfig.json\nunits/power-pc build: Done\npackages/data-core build$ tsc -p tsconfig.json\npackages/calc-core build: Done\npackages/display-core build$ tsc -p tsconfig.json\npackages/policy build: Done\npackages/energy-core build$ tsc -p tsconfig.json\npackages/context build: Done\npackages/evolution-core build$ tsc -p tsconfig.json\npackages/display-core build: Done\npackages/memory-core build$ tsc -p tsconfig.json\npackages/energy-core build: Done\npackages/routine-core build$ tsc -p tsconfig.json\npackages/data-core build: Done\npackages/workflow-core build$ tsc -p tsconfig.json\npackages/evolution-core build: Done\npackages/connector-core build$ tsc -p tsconfig.json\npackages/routine-core build: Done\npackages/provider-core build$ tsc -p tsconfig.json\npackages/memory-core build: Done\npackages/workflow-core build: Done\npackages/agent-core build$ tsc -p tsconfig.json\npackages/provider-core build: Done\npackages/connector-core build: Done\npackages/agent-core build: Done\npackages/runtime build$ tsc -p tsconfig.json && node -e \"const fs=require('node:fs');for(const f of ['unit-host-child.mjs','plugin-host-child.mjs'])fs.copyFileSync('src/'+f,'dist/'+f)\"\npackages/runtime build: Done\napps/cli build$ tsc -p tsconfig.json\napps/cli build: Done\n"
+    "tail": "units/embedding-bge build$ tsc -p tsconfig.json\npackages/vault build: Done\nunits/ocr-contract build$ tsc -p tsconfig.json\nunits/asr-paraformer build: Done\nunits/power-pc build$ tsc -p tsconfig.json\nunits/code-exec build: Done\npackages/policy build$ tsc -p tsconfig.json\nunits/embedding-bge build: Done\npackages/calc-core build$ tsc -p tsconfig.json\nunits/ocr-contract build: Done\npackages/context build$ tsc -p tsconfig.json\nunits/power-pc build: Done\npackages/data-core build$ tsc -p tsconfig.json\npackages/calc-core build: Done\npackages/display-core build$ tsc -p tsconfig.json\npackages/policy build: Done\npackages/energy-core build$ tsc -p tsconfig.json\npackages/context build: Done\npackages/evolution-core build$ tsc -p tsconfig.json\npackages/display-core build: Done\npackages/memory-core build$ tsc -p tsconfig.json\npackages/energy-core build: Done\npackages/routine-core build$ tsc -p tsconfig.json\npackages/data-core build: Done\npackages/workflow-core build$ tsc -p tsconfig.json\npackages/evolution-core build: Done\npackages/connector-core build$ tsc -p tsconfig.json\npackages/routine-core build: Done\npackages/provider-core build$ tsc -p tsconfig.json\npackages/memory-core build: Done\npackages/workflow-core build: Done\npackages/agent-core build$ tsc -p tsconfig.json\npackages/connector-core build: Done\npackages/provider-core build: Done\npackages/agent-core build: Done\npackages/runtime build$ tsc -p tsconfig.json && node -e \"const fs=require('node:fs');for(const f of ['unit-host-child.mjs','plugin-host-child.mjs'])fs.copyFileSync('src/'+f,'dist/'+f)\"\npackages/runtime build: Done\napps/cli build$ tsc -p tsconfig.json\napps/cli build: Done\n"
   },
   "tests": {
     "code": 0,
-    "passed": 772,
+    "passed": 774,
     "failed": 0,
     "skipped": 0,
-    "total": 772,
+    "total": 774,
     "failedFiles": 0,
     "failedFilePaths": [],
     "failedLines": []
@@ -39,7 +39,7 @@
     "initCode": 0,
     "initTail": "    {\n      \"name\": \"libc\",\n      \"ok\": true,\n      \"detail\": \"win32-ucrt/msvc\"\n    }\n  ]\n}\n"
   },
-  "finishedAt": "2026-12-31T04:41:07.111Z",
-  "durationSec": 790,
+  "finishedAt": "2026-12-31T04:56:58.683Z",
+  "durationSec": 806,
   "ok": true
 }

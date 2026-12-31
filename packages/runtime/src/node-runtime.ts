@@ -1419,7 +1419,7 @@ export class NodeRuntime {
     // Federated search / task decomposition / agent delegation capabilities (official_core)
     this.registerCapability({ capabilityId: 'search.query', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 15_000, handler: (input: any) => this.search.search(input || {}) });
     this.registerCapability({ capabilityId: 'analysis.decompose', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 30_000, handler: (input: any) => this.analysis.decomposeTask(input || { text: '' }) });
-    this.registerCapability({ capabilityId: 'agent.delegate', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 120_000, handler: (input: any) => (this.agent as any).delegate(input || {}) });
+    this.registerCapability({ capabilityId: 'agent.delegate', riskClass: 'local_write', deliveryClass: 'official_core', timeoutMs: 120_000, handler: (input: any) => (this.agent as any).delegate(input || {}) });
     this.registerCapability({
       capabilityId: 'agent.delegate_batch', riskClass: 'local_write', deliveryClass: 'official_core', timeoutMs: 180_000,
       handler: (input: any) => (this.agent as any).delegateBatch(input || {}),
