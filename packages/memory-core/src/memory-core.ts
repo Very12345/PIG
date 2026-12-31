@@ -1367,7 +1367,7 @@ export class MemoryCore {
     if (this.aclCheck) {
       items = items.filter((it) => {
         const r = this.aclCheck!(opts?.caller, it);
-        return typeof r === 'boolean' ? r : true;
+        return typeof r === 'boolean' ? r : false;
       });
     }
     return items;
@@ -1727,7 +1727,7 @@ export class MemoryCore {
           const r = aclFn(q.caller, item);
           if (typeof r === 'boolean') {
             if (!r) continue;
-            aclExplicitlyApproved = true;
+            if (q.aclCheck) aclExplicitlyApproved = true;
           } else {
             // Async ACL verdict cannot be awaited in sync graphQuery: fail closed.
             continue;
