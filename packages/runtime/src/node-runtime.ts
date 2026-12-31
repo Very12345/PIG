@@ -41,6 +41,8 @@ import { revokeTokenAndGossipOnRuntime, isTrustedRevocationIssuer, relayNewRevoc
 import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 import { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
+import { EnergyAutonomyController } from './energy-autonomy.js';
+import type { EnergyAutonomyOptions } from './energy-autonomy.js';
 import type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
 import { DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './external-agent/acp-stdio.js';
 import { deriveNodeTlsCertificate, verifyNodeCertMatchesIdentity } from './node-tls-identity.js';
@@ -1262,6 +1264,43 @@ export class NodeRuntime {
     return this.getBrowserTabBridgeManager().start(cfg);
   }
 
+  private energyAutonomyController?: EnergyAutonomyController;
+
+  startEnergyAutonomy(opts?: EnergyAutonomyOptions): EnergyAutonomyController {
+    if (this.energyAutonomyController) this.energyAutonomyController.stop();
+    this.energyAutonomyController = new EnergyAutonomyController(this, opts || {});
+    this.energyAutonomyController.start();
+    return this.energyAutonomyController;
+  }
+
+  getEnergyAutonomyController(): EnergyAutonomyController {
+    if (!this.energyAutonomyController) {
+      this.energyAutonomyController = new EnergyAutonomyController(this, { subscribeSnapshots: false });
+      this.energyAutonomyController.start();
+    }
+    return this.energyAutonomyController;
+  }
+
+  stopEnergyAutonomy(): boolean {
+    const had = Boolean(this.energyAutonomyController);
+    try { this.energyAutonomyController?.stop(); } catch { /* ignore */ }
+    this.energyAutonomyController = undefined;
+    return had;
+  }
+
+  getEnergyAutonomyStatus(): Record<string, unknown> {
+    if (!this.energyAutonomyController) {
+      return {
+        enabled: false, running: false, level: 0, kind: 'disabled', inDeficit: false,
+        stepEnteredAtMs: 0, nextStepAtMs: null, plugInDeadlineMs: null,
+        extraReservePercent: this.energy.getAutonomyExtraReservePercent(),
+        hardPauseActive: this.energy.getAutonomyHardPause(),
+        deferReport: null, lastEval: null, history: [],
+      };
+    }
+    return this.energyAutonomyController.getStatus();
+  }
+
   async stopBrowserTabBridge(): Promise<boolean> {
     if (!this.browserTabBridgeManager) return false;
     return this.browserTabBridgeManager.stop();
@@ -2184,6 +2223,8 @@ export class NodeRuntime {
     // DataCore owns manifest.db and search index DB handles — must close before directory removal.
     callOn(this.scenarioBridge, 'close');
     callOn(this.data, 'close');
+    try { this.energyAutonomyController?.stop(); } catch { /* ignore */ }
+    this.energyAutonomyController = undefined;
     callOn(this.energy, 'stopModeScheduleLoop');
 
     // Finally close shared SQLite handles (Windows file lock release).

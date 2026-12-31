@@ -280,6 +280,37 @@ export class EnergyCore {
     } catch { /* schedule meta read failure never blocks EnergyCore init */ }
   }
 
+  // Autonomy ladder execution primitives (persisted so protective state survives restart)
+  private autonomyExtraReservePercentValue = 0;
+  private autonomyHardPauseValue = false;
+
+  getAutonomyExtraReservePercent(): number {
+    const raw = this.readEnergyMeta('autonomy_extra_reserve_pct');
+    const n = raw !== null ? Number(raw) : NaN;
+    if (Number.isFinite(n) && n >= 0 && n <= 0.6) return n;
+    return this.autonomyExtraReservePercentValue;
+  }
+
+  setAutonomyExtraReservePercent(pct: number): void {
+    if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 0.6) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'autonomyExtraReservePercent must be between 0 and 0.6', { retryable: false });
+    }
+    this.autonomyExtraReservePercentValue = pct;
+    this.writeEnergyMeta('autonomy_extra_reserve_pct', String(pct));
+  }
+
+  getAutonomyHardPause(): boolean {
+    const raw = this.readEnergyMeta('autonomy_hard_pause');
+    if (raw !== null) return raw === '1' || raw === 'true';
+    return this.autonomyHardPauseValue;
+  }
+
+  setAutonomyHardPause(active: boolean): void {
+    this.autonomyHardPauseValue = active === true;
+    this.writeEnergyMeta('autonomy_hard_pause', active === true ? '1' : '0');
+  }
+
+
   /** Incremental runtime tuning; defaults preserve historical values (0.2 / 60Wh). */
   configure(opts: {
     reservePercent?: number;
@@ -559,7 +590,8 @@ export class EnergyCore {
     const mode = this.getMode();
     const saverActive = mode === 'Battery Saver' || snap.batterySaverOn === true;
     // Battery Saver tightens allocatable budget by raising the protected reserve floor to 40%.
-    const effectiveReservePercent = saverActive ? Math.max(this.reservePercent, 0.4) : this.reservePercent;
+    const baseReservePercent = saverActive ? Math.max(this.reservePercent, 0.4) : this.reservePercent;
+    const effectiveReservePercent = Math.min(0.95, baseReservePercent + this.getAutonomyExtraReservePercent());
 
     if (ac) {
       return {
@@ -569,7 +601,7 @@ export class EnergyCore {
         E_reserve: 0,
         E_committed: committed,
         E_allocatable: Number.POSITIVE_INFINITY,
-        reservePercent: effectiveReservePercent,
+        reservePercent: baseReservePercent,
         usableFullCapacityWh: snap.usableFullCapacityWh.value,
         estimatedRuntimeSec: snap.estimatedRuntimeSec.value,
         batterySaverOn: snap.batterySaverOn,
@@ -1006,6 +1038,10 @@ export class EnergyCore {
 
     if (thermalStatus === 'critical') {
       hardConstraints.push('thermal_critical');
+    }
+
+    if (!ac && this.getAutonomyHardPause() && !isEmergencyReserveBypassAllowed(opts)) {
+      hardConstraints.push('energy_autonomy_pause');
     }
 
     const emergencyProtected = mode === 'Emergency Reserve' || (snap.capacityLevel === 'critical' && !ac);

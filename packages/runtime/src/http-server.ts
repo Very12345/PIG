@@ -1073,6 +1073,32 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, ...out, mode: e.getMode() });
         return;
       }
+      if (method === 'GET' && pathname === '/v1/energy/autonomy-ladder') {
+        sendJson(res, 200, { ok: true, ...runtime.getEnergyAutonomyStatus() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/energy/autonomy-ladder/start') {
+        const body = await readJsonBody(req);
+        const ctrl = runtime.startEnergyAutonomy({
+          ...(body.thresholds && typeof body.thresholds === 'object' ? { thresholds: body.thresholds } : {}),
+          ...(body.subscribeSnapshots !== undefined ? { subscribeSnapshots: body.subscribeSnapshots === true } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...ctrl.getStatus() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/energy/autonomy-ladder/stop') {
+        const stopped = runtime.stopEnergyAutonomy();
+        sendJson(res, 200, { ok: true, stopped, ...runtime.getEnergyAutonomyStatus() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/energy/autonomy-ladder/evaluate') {
+        const body = await readJsonBody(req);
+        const ctrl = runtime.getEnergyAutonomyController();
+        const out = await ctrl.evaluateNow({ ...(body.atMs !== undefined ? { atMs: Number(body.atMs) } : {}) });
+        sendJson(res, 200, { ok: true, status: out });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/v1/policy/audit') {
         const rows = runtime.db.raw
           .prepare('SELECT * FROM audit_log ORDER BY seq ASC LIMIT 2000')

@@ -30,6 +30,8 @@ export { McpExternalServerManager } from './mcp-external-manager.js';
 export type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 export { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
 export type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
+export { EnergyAutonomyController } from './energy-autonomy.js';
+export type { EnergyAutonomyOptions, EnergyAutonomyThresholds, EnergyLadderLevel } from './energy-autonomy.js';
 export { fetchAndroidBridgeNotifications } from './android-notification-bridge-client.js';
 export type { AndroidNotificationBridgePullOptions, AndroidNotificationBridgePullResult, S09BridgeNotification } from './android-notification-bridge-client.js';
 
