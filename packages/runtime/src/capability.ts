@@ -440,8 +440,8 @@ export class CapabilityGateway {
     descriptor: CapabilityRecord,
     input: unknown,
     opts: InvokeOptions,
-    flags?: { consumePermit?: boolean },
-  ): Promise<{ riskClass: string; auth?: Record<string, any>; permit?: Record<string, any> }> {
+    flags?: { consumePermit?: boolean; deferPermitConsumption?: boolean },
+  ): Promise<{ riskClass: string; auth?: Record<string, any>; permit?: Record<string, any>; permitDeferred?: boolean }> {
     const riskClass = this.effectiveRisk(descriptor, opts, input);
     if (!this.policy) return { riskClass };
     const shouldEval = this.shouldEvaluatePolicy(descriptor, opts, input);
@@ -523,6 +523,7 @@ export class CapabilityGateway {
 
     if (decision === 'require_approval') {
       if (opts.permitTicket !== undefined && opts.permitTicket !== null && flags?.consumePermit !== false) {
+        if (flags?.deferPermitConsumption === true) return { riskClass, auth, permitDeferred: true };
         const permit = this.consumeTicket(opts.permitTicket, descriptor.capabilityId, input, opts, descriptor.resourceRef);
         return { riskClass, auth, ...(permit ? { permit } : {}) };
       }
@@ -547,6 +548,9 @@ export class CapabilityGateway {
     }
 
     // Allowed decision with an explicit permit ticket: consume Once ticket atomically at final executor only.
+    if (opts.permitTicket !== undefined && opts.permitTicket !== null && flags?.consumePermit !== false && flags?.deferPermitConsumption === true) {
+      return { riskClass, auth, permitDeferred: true };
+    }
     const permit = (opts.permitTicket !== undefined && opts.permitTicket !== null && flags?.consumePermit !== false)
       ? this.consumeTicket(opts.permitTicket, descriptor.capabilityId, input, opts, descriptor.resourceRef)
       : undefined;
@@ -703,7 +707,8 @@ export class CapabilityGateway {
     }
 
     // Local execution path: policy & permit gate (uniform regardless of handler vs unitHost).
-    const policyGate = await this.enforcePolicy(record, input, opts);
+    // Defer Once permit consumption until after the pre-execution energy gate so energy rejections do not burn Once tickets.
+    const policyGate = await this.enforcePolicy(record, input, opts, { deferPermitConsumption: true });
 
     // 子进程 Unit / 显式声明需要能源检查的能力执行前查询 Energy 硬约束（不通过抛 PIG_ENERGY_CONSTRAINT，由 Workflow 接住转 paused_checkpoint）
     const energyComputeClass = inferComputeClass(capabilityId, Boolean(record.unitHost), (input as any)?.computeClass, opts.computeClass);
@@ -725,6 +730,11 @@ export class CapabilityGateway {
           throw new PigException('PIG_ENERGY_CONSTRAINT', '当前能源状态不允许执行该计算任务', { details: ec as any });
         }
       }
+    }
+
+    // Consume deferred permit atomically after energy gate passes and strictly before any handler/unit executes.
+    if (policyGate.permitDeferred && opts.permitTicket !== undefined && opts.permitTicket !== null) {
+      policyGate.permit = this.consumeTicket(opts.permitTicket, record.capabilityId, input, opts, record.resourceRef);
     }
 
     const startedAt = Date.now();
