@@ -140,6 +140,7 @@ describe('F-02a BrowserTabBridgeHost ADR-0013 Tier-1 authorization and loopback 
     const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.host_permissions).toEqual(['http://127.0.0.1/*']);
+    expect(manifest.permissions).toEqual(['activeTab', 'scripting', 'tabs', 'storage']); // storage used ONLY for volatile chrome.storage.session
     expect(JSON.stringify(manifest)).not.toContain('<all_urls>');
     expect(manifest.background.service_worker).toBe('service_worker.js');
 
@@ -147,6 +148,7 @@ describe('F-02a BrowserTabBridgeHost ADR-0013 Tier-1 authorization and loopback 
       const src = fs.readFileSync(path.join(extDir, jsFile), 'utf8');
       expect(src).not.toContain('document.cookie');
       expect(src).not.toContain('chrome.cookies');
+      expect(src).not.toContain('chrome.storage.local'); // never persist localToken to on-disk storage
       const check = spawnSync(process.execPath, ['--check', path.join(extDir, jsFile)], { encoding: 'utf8' });
       expect(check.status, `${jsFile} syntax: ${check.stderr}`).toBe(0);
     }

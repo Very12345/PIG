@@ -14,7 +14,7 @@
 </head>
 <body>
   <strong>仅绑定当前这一个标签页</strong>
-  <p class="warn">粘贴本机 PIG 桥（宿主）签发的 bindingId 与 localToken。扩展只对该标签的当前 origin 生效，不读 Cookie；到期或跨站跳转自动失效。</p>
+  <p class="warn">粘贴本机 PIG 桥（宿主）签发的 bindingId 与 localToken。扩展只对该标签的当前 origin 生效，不读 Cookie；到期、被撤销或跨站跳转自动失效。授权仅保存在本次浏览器会话的内存态存储中（service worker 休眠重启后自动恢复），完全关闭浏览器即清空。</p>
   <label for="bridgeUrl">本机回环桥地址</label>
   <input id="bridgeUrl" value="http://127.0.0.1:17895" />
   <label for="bindingId">Binding ID（PIG 宿主签发）</label>
