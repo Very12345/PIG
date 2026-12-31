@@ -27,7 +27,7 @@ import { WorkflowEngine } from '@pig/workflow-core';
 import { RoutineCore } from '@pig/routine-core';
 import { AgentCore } from '@pig/agent-core';
 import { DisplayCore } from '@pig/display-core';
-import { ConnectorManager, createBuiltinConnectors } from '@pig/connector-core';
+import { ConnectorManager, createBuiltinConnectors, AccountBindingRegistry } from '@pig/connector-core';
 import * as EvolutionModule from '@pig/evolution-core';
 
 import { LifecycleManager } from './lifecycle.js';
@@ -1256,6 +1256,7 @@ export class NodeRuntime {
   }
 
   private browserTabBridgeManager?: BrowserTabBridgeManager;
+  private accountBindingRegistry?: AccountBindingRegistry;
 
   getBrowserTabBridgeManager(): BrowserTabBridgeManager {
     if (!this.browserTabBridgeManager) this.browserTabBridgeManager = new BrowserTabBridgeManager(this);
@@ -1268,6 +1269,14 @@ export class NodeRuntime {
 
   async startBrowserTabBridge(cfg: BrowserTabBridgeStartConfig): Promise<BrowserTabBridgeStatus> {
     return this.getBrowserTabBridgeManager().start(cfg);
+  }
+
+  /** Shared AccountBinding metadata registry backed by runtime SQLite and CredentialVault (never stores plaintext secrets). */
+  getAccountBindingRegistry(): AccountBindingRegistry {
+    if (!this.accountBindingRegistry) {
+      this.accountBindingRegistry = new AccountBindingRegistry({ db: this.db, vault: this.vault });
+    }
+    return this.accountBindingRegistry;
   }
 
   /** Resolve opt-in autoStart seed: explicit config.browserTabBridge > <dataDir>/pig.config.json browserTabBridge. Default null (never auto-start). */

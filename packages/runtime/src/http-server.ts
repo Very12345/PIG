@@ -5,6 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PigException, toPigException } from '@pig/contract';
 import { makeFloatingRef, createSyncHttpHandler } from '@pig/data-core';
+import { isTargetUrlAllowedForBinding } from '@pig/connector-core';
 import { verifySignedHeaders } from './node-transport-auth.js';
 import { isTrustedRevocationIssuer, revokeTokenAndGossipOnRuntime, relayNewRevocationRecords } from './revocation-gossip-sync.js';
 import type { NodeRuntime } from './node-runtime.js';
@@ -1138,6 +1139,60 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         const body = await readJsonBody(req);
         const policy = runtime.setDeploymentPolicy(body);
         sendJson(res, 200, { ok: true, policy });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/account-bindings') {
+        const reg = runtime.getAccountBindingRegistry();
+        const id = url.searchParams.get('accountId');
+        if (id !== null) {
+          const b = reg.get(id);
+          if (!b) throw new PigException('PIG_NOT_FOUND', `AccountBinding '${id}' not found`, { retryable: false });
+          sendJson(res, 200, { ok: true, binding: b });
+        } else {
+          const connectorId = url.searchParams.get('connectorId');
+          sendJson(res, 200, { ok: true, bindings: reg.list(connectorId ? { connectorId } : undefined) });
+        }
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/account-bindings') {
+        const body = await readJsonBody(req);
+        const binding = runtime.getAccountBindingRegistry().create(body as Record<string, unknown>);
+        sendJson(res, 200, { ok: true, binding });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/account-bindings/update') {
+        const body = await readJsonBody(req);
+        const accountId = typeof body.accountId === 'string' ? body.accountId : '';
+        const patch = body.patch;
+        if (!accountId || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+          throw new PigException('PIG_INVALID_ARGUMENT', 'accountId and object patch are required', { retryable: false });
+        }
+        const binding = runtime.getAccountBindingRegistry().update(accountId, patch as Record<string, unknown>);
+        sendJson(res, 200, { ok: true, binding });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/account-bindings/delete') {
+        const body = await readJsonBody(req);
+        const accountId = typeof body.accountId === 'string' ? body.accountId : '';
+        if (!accountId) throw new PigException('PIG_INVALID_ARGUMENT', 'accountId is required', { retryable: false });
+        const deleted = runtime.getAccountBindingRegistry().delete(accountId);
+        sendJson(res, 200, { ok: true, deleted });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/account-bindings/check-target') {
+        const body = await readJsonBody(req);
+        const accountId = typeof body.accountId === 'string' ? body.accountId : '';
+        if (!accountId) throw new PigException('PIG_INVALID_ARGUMENT', 'accountId is required', { retryable: false });
+        const b = runtime.getAccountBindingRegistry().get(accountId);
+        if (!b) throw new PigException('PIG_NOT_FOUND', `AccountBinding '${accountId}' not found`, { retryable: false });
+        const check = isTargetUrlAllowedForBinding(b, String(body.targetUrl || ''));
+        sendJson(res, 200, {
+          ok: true,
+          allowed: check.ok,
+          ...(check.reason ? { reason: check.reason } : {}),
+          ...(check.host ? { host: check.host } : {}),
+        });
         return;
       }
 
