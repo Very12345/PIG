@@ -191,3 +191,66 @@ describe('F-72 Durable SQLite Display peer relay outbox with backoff, terminal c
     expect(rtB.display.getDocument('doc_http_oob')?.content).toBe('via http');
   }, 60_000);
 });
+
+describe('F-83 DisplayPeerRelayOutbox concurrent flush single-flight lock prevents duplicate send and status overwrite races', () => {
+  it('coalesces concurrent flush() calls into one run so a slow first delivery is never duplicated nor overwritten to failed/pending by a racing stale send', async () => {
+    const { DisplayPeerRelayOutbox } = await import('../packages/runtime/src/display-relay-outbox.js');
+    const { SqliteDb } = await import('@pig/storage');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-oob-conc-'));
+    const db = new SqliteDb(path.join(dir, 'rt.db'));
+    cleanups.push(() => {
+      try { db.close(); } catch { /* ignore */ }
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    });
+
+    let resolveFirst!: () => void;
+    let rejectSecond!: (e: unknown) => void;
+    const firstGate = new Promise<void>((r) => { resolveFirst = r; });
+    const secondGate = new Promise<void>((_r, rej) => { rejectSecond = rej; });
+    void secondGate.catch(() => undefined); // pre-handle in case single-flight means nobody awaits it
+    const sendCalls: Array<{ action: string; body: any }> = [];
+    let firstDocCalls = 0;
+
+    const outbox = new DisplayPeerRelayOutbox({
+      db,
+      send: async (_url, action, body: any) => {
+        sendCalls.push({ action, body });
+        if (body.documentId === 'doc_conc_1') {
+          if (firstDocCalls++ === 0) {
+            await firstGate;
+            return { ok: true };
+          }
+          await secondGate;
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    const { id } = outbox.enqueue('http://127.0.0.1:17899', 'open', { documentId: 'doc_conc_1', title: 'C1', content: 'once only' });
+    const f1 = outbox.flush();
+    const f2 = outbox.flush(); // starts while f1 is awaiting slow send
+
+    // Give both promises a chance to run synchronous preamble (and for buggy impl to issue duplicate send)
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sendCalls).toHaveLength(1);
+
+    // Complete first delivery; also settle hypothetical second gate with 409 conflict (must not affect post-fix result)
+    resolveFirst();
+    rejectSecond(Object.assign(new Error('duplicate conflict from racing flush'), { code: 'PIG_CONFLICT', retryable: false }));
+
+    const [r1, r2] = await Promise.all([f1, f2]);
+    expect(r1.delivered).toBe(1);
+    expect(r2.delivered).toBe(1);
+    const rec = outbox.get(id)!;
+    expect(rec.status).toBe('delivered');
+    expect(rec.attempts).toBe(1);
+    expect(outbox.list({ status: 'pending' })).toHaveLength(0);
+
+    // Lock is released after completion: subsequent flush runs cleanly and can deliver new rows
+    const { id: id2 } = outbox.enqueue('http://127.0.0.1:17899', 'open', { documentId: 'doc_conc_2', title: 'C2', content: 'second round' });
+    const fNext = await outbox.flush({ force: true });
+    expect(fNext.delivered).toBe(1);
+    expect(outbox.get(id2)!.status).toBe('delivered');
+  }, 30_000);
+});

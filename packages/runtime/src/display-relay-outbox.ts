@@ -19,10 +19,21 @@ export interface DisplayRelayOutboxRecord {
   deliveredAt: string | null;
 }
 
+export interface DisplayRelayFlushResult {
+  attempted: number;
+  delivered: number;
+  retryScheduled: number;
+  failedTerminal: number;
+  deadLettered: number;
+  remainingPending: number;
+  results: Array<{ id: string; outcome: string; status: string; errorCode?: string }>;
+}
+
 const VALID_ACTIONS = new Set(['open', 'patch', 'replace', 'close']);
 
 export class DisplayPeerRelayOutbox {
   private readonly db: SqliteDb;
+  private inflightFlush: Promise<DisplayRelayFlushResult> | null = null;
   private readonly send: (
     peerBaseUrl: string,
     action: DisplayDocumentRelayAction,
@@ -147,15 +158,18 @@ export class DisplayPeerRelayOutbox {
    * exponentially until maxAttempts then become 'dead'; non-retryable semantic errors (409 PIG_CONFLICT, 400, 401/403)
    * park immediately as terminal 'failed' (never blind-retry or overwrite peer edits).
    */
-  async flush(opts?: { limit?: number; force?: boolean }): Promise<{
-    attempted: number;
-    delivered: number;
-    retryScheduled: number;
-    failedTerminal: number;
-    deadLettered: number;
-    remainingPending: number;
-    results: Array<{ id: string; outcome: string; status: string; errorCode?: string }>;
-  }> {
+  flush(opts?: { limit?: number; force?: boolean }): Promise<DisplayRelayFlushResult> {
+    // Single-flight: concurrent flush() callers share one in-flight pass so the same pending rows are never
+    // selected and sent twice concurrently (a stale second send failing with 409 must never overwrite a delivered row).
+    if (this.inflightFlush) return this.inflightFlush;
+    const p = this.flushInner(opts).finally(() => {
+      if (this.inflightFlush === p) this.inflightFlush = null;
+    });
+    this.inflightFlush = p;
+    return p;
+  }
+
+  private async flushInner(opts?: { limit?: number; force?: boolean }): Promise<DisplayRelayFlushResult> {
     const limit = Math.max(1, Math.min(100, Math.floor(opts?.limit ?? 20)));
     const force = opts?.force === true;
     const now = Date.now();
