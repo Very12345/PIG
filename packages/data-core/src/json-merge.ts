@@ -12,6 +12,10 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isConflictSlot(v: unknown): boolean {
+  return isPlainObject(v) && Object.prototype.hasOwnProperty.call(v, '__conflict__');
+}
+
 function deepEq(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
@@ -22,19 +26,33 @@ function deepEq(a: unknown, b: unknown): boolean {
   }
 }
 
-function flatten(value: unknown, ptr: string, out: Map<string, unknown>): void {
+function flatten(value: unknown, ptr: string, out: Map<string, unknown>, kinds: Map<string, 'object' | 'array'>): void {
   if (isPlainObject(value)) {
+    kinds.set(ptr, 'object');
     const keys = Object.keys(value);
     if (keys.length === 0) out.set(ptr, {});
-    for (const k of keys) flatten(value[k], `${ptr}/${escapeSeg(k)}`, out);
+    for (const k of keys) flatten(value[k], `${ptr}/${escapeSeg(k)}`, out, kinds);
     return;
   }
   if (Array.isArray(value)) {
+    kinds.set(ptr, 'array');
     if (value.length === 0) out.set(ptr, []);
-    for (let i = 0; i < value.length; i++) flatten(value[i], `${ptr}/${i}`, out);
+    for (let i = 0; i < value.length; i++) flatten(value[i], `${ptr}/${i}`, out, kinds);
     return;
   }
   out.set(ptr, value === undefined ? null : value);
+}
+
+function readAtPtr(root: unknown, ptr: string): unknown {
+  if (ptr === '') return root === undefined ? null : root;
+  let cur: unknown = root;
+  for (const rawSeg of ptr.slice(1).split('/')) {
+    if (cur === null || typeof cur !== 'object') return null;
+    const seg = unescapeSeg(rawSeg);
+    if (!Object.prototype.hasOwnProperty.call(cur, seg)) return null;
+    cur = (cur as Record<string, unknown>)[seg];
+  }
+  return cur === undefined ? null : cur;
 }
 
 export interface JsonMergeResult {
@@ -46,15 +64,21 @@ export function mergeJson3(base: unknown, ours: unknown, theirs: unknown): JsonM
   const bm = new Map<string, unknown>();
   const om = new Map<string, unknown>();
   const tm = new Map<string, unknown>();
-  flatten(base, '', bm);
-  flatten(ours, '', om);
-  flatten(theirs, '', tm);
+  const bmKind = new Map<string, 'object' | 'array'>();
+  const omKind = new Map<string, 'object' | 'array'>();
+  const tmKind = new Map<string, 'object' | 'array'>();
+  flatten(base, '', bm, bmKind);
+  flatten(ours, '', om, omKind);
+  flatten(theirs, '', tm, tmKind);
 
   const allPaths = new Set<string>([...bm.keys(), ...om.keys(), ...tm.keys()]);
   const merged = new Map<string, unknown>();
+  const mergedKind = new Map<string, 'object' | 'array'>();
   const conflicts: MergeConflict[] = [];
 
   for (const p of allPaths) {
+    mergedKind.set(p, omKind.get(p) ?? tmKind.get(p) ?? bmKind.get(p)!);
+
     const hasB = bm.has(p);
     const hasO = om.has(p);
     const hasT = tm.has(p);
@@ -78,41 +102,89 @@ export function mergeJson3(base: unknown, ours: unknown, theirs: unknown): JsonM
         ours: hasO ? o : null,
         theirs: hasT ? t : null,
       });
-      // Keep slot present so arrays do not collapse holes on conflicting indices.
       const slot = hasO ? o : hasT ? t : b;
       merged.set(p, isPlainObject(slot) || Array.isArray(slot) ? slot : { __conflict__: { base: hasB ? b : null, ours: hasO ? o : null, theirs: hasT ? t : null } });
     }
   }
 
-  // Build child pointer index
+  // Structural collision resolution: a primitive leaf at path p cannot coexist with child entries under p
+  // (e.g. ours replaced an object with a string while theirs edited a nested key). Emit one explicit structural
+  // conflict slot at p and prune colliding descendants instead of silently dropping the leaf value in build().
+  const leafCandidates = [...merged.keys()]
+    .filter((p) => {
+      const v = merged.get(p);
+      return !isPlainObject(v) && !Array.isArray(v);
+    })
+    .sort((a, b) => a.length - b.length);
+  const chosenCollisions: string[] = [];
+  for (const p of leafCandidates) {
+    const prefix = p === '' ? '/' : `${p}/`;
+    const hasDescendant = [...merged.keys()].some((k) => k.startsWith(prefix));
+    if (!hasDescendant) continue;
+    if (chosenCollisions.some((r) => (r === '' ? p.startsWith('/') && p !== '' : p.startsWith(`${r}/`)))) continue;
+    chosenCollisions.push(p);
+  }
+  for (const p of chosenCollisions) {
+    const prefix = p === '' ? '/' : `${p}/`;
+    for (const k of [...merged.keys()]) {
+      if (k.startsWith(prefix)) merged.delete(k);
+    }
+    for (let i = conflicts.length - 1; i >= 0; i--) {
+      const cp = conflicts[i]!.path;
+      if (p === '' ? cp.startsWith('/') && cp !== '/' : cp === p || cp.startsWith(prefix)) {
+        conflicts.splice(i, 1);
+      }
+    }
+    const rec: MergeConflict = {
+      path: p || '/',
+      base: readAtPtr(base, p),
+      ours: readAtPtr(ours, p),
+      theirs: readAtPtr(theirs, p),
+    };
+    conflicts.push(rec);
+    merged.set(p, { __conflict__: { base: rec.base, ours: rec.ours, theirs: rec.theirs } });
+  }
+
+  // Build child pointer index for ALL ancestor levels (intermediate non-empty object containers are not leaf keys in
+  // `merged`, but must be linked into the tree so nested objects are not dropped). Child segments are already escaped.
   const childrenMap = new Map<string, Set<string>>();
   for (const p of merged.keys()) {
-    if (p === '') continue;
-    const lastSlash = p.lastIndexOf('/');
-    const parent = lastSlash <= 0 ? '' : p.slice(0, lastSlash);
-    const seg = lastSlash <= 0 ? p.slice(1) : p.slice(lastSlash + 1);
-    if (!childrenMap.has(parent)) childrenMap.set(parent, new Set());
-    childrenMap.get(parent)!.add(seg);
+    let cur = p;
+    while (cur !== '') {
+      const lastSlash = cur.lastIndexOf('/');
+      const parent = lastSlash <= 0 ? '' : cur.slice(0, lastSlash);
+      const seg = lastSlash <= 0 ? cur.slice(1) : cur.slice(lastSlash + 1);
+      if (!childrenMap.has(parent)) childrenMap.set(parent, new Set());
+      childrenMap.get(parent)!.add(seg);
+      cur = parent;
+    }
   }
 
   function build(ptr: string): unknown {
     if (merged.has(ptr)) {
       const v = merged.get(ptr)!;
-      if (isPlainObject(v) && '__conflict__' in v) return v;
-      // Still check children in case leaf override replaced container
+      if (isConflictSlot(v)) return v;
       if (!childrenMap.has(ptr)) return v;
     }
     const kids = childrenMap.get(ptr);
-    if (!kids) return merged.has(ptr) ? merged.get(ptr) : {};
+    if (!kids || kids.size === 0) return merged.has(ptr) ? merged.get(ptr) : {};
     const segs = [...kids];
-    const isArr = segs.every((s) => /^\d+$/.test(s));
+    const kind = omKind.get(ptr) ?? tmKind.get(ptr) ?? bmKind.get(ptr);
+    const isArr = kind !== undefined ? kind === 'array' : segs.every((s) => /^\d+$/.test(s));
     if (isArr) {
       segs.sort((a, b) => Number(a) - Number(b));
       return segs.map((s) => build(`${ptr}/${s}`));
     }
     segs.sort();
     const obj: Record<string, unknown> = {};
-    for (const s of segs) obj[unescapeSeg(s)] = build(`${ptr}/${escapeSeg(s)}`);
+    for (const s of segs) {
+      Object.defineProperty(obj, unescapeSeg(s), {
+        value: build(`${ptr}/${s}`),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
     return obj;
   }
 
