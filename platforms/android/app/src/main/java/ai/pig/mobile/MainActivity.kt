@@ -301,7 +301,8 @@ class MainActivity : Activity() {
             "自动重新连接电脑",
             "输入配对码连接电脑",
             "高级：手动指定地址",
-            if (isKeepAliveEnabled()) "关闭本地保活与 Termux 自动拉起" else "开启本地保活与 Termux 自动拉起"
+            if (isKeepAliveEnabled()) "关闭本地保活与 Termux 自动拉起" else "开启本地保活与 Termux 自动拉起",
+            if (NotificationBridgeService.isBridgeEnabled(this)) "关闭通知只读桥" else "开启通知只读桥（配白名单与系统授权）"
         )
         AlertDialog.Builder(this)
             .setTitle("连接电脑小猪")
@@ -311,6 +312,42 @@ class MainActivity : Activity() {
                     1 -> webView.evaluateJavascript("if (window.__pigOpenPair) window.__pigOpenPair();", null)
                     2 -> showManualBaseDialog()
                     3 -> toggleKeepAliveService()
+                    4 -> toggleNotificationBridge()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun toggleNotificationBridge() {
+        if (NotificationBridgeService.isBridgeEnabled(this)) {
+            shellPrefs().edit().putBoolean(NotificationBridgeService.KEY_NOTIF_BRIDGE_ENABLED, false).apply()
+            NotificationBridgeService.stopServer()
+            Toast.makeText(this, "已关闭通知只读桥并清空内存缓存", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val input = EditText(this).apply {
+            setText(shellPrefs().getString(NotificationBridgeService.KEY_NOTIF_ALLOWED_PACKAGES, "") ?: "")
+            hint = "如 com.tencent.mm（多个用英文逗号分隔，不支持 *）"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("允许读取哪些应用的通知？（必填包名白名单）")
+            .setView(input)
+            .setPositiveButton("确认并开启") { _, _ ->
+                val allow = NotificationBridgeService.parseAllowedPackages(input.text.toString())
+                if (allow.isEmpty()) {
+                    Toast.makeText(this, "白名单无效：至少填写一个合法包名，不支持通配符", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                shellPrefs().edit()
+                    .putString(NotificationBridgeService.KEY_NOTIF_ALLOWED_PACKAGES, allow.sorted().joinToString(","))
+                    .putBoolean(NotificationBridgeService.KEY_NOTIF_BRIDGE_ENABLED, true)
+                    .apply()
+                NotificationBridgeService.ensureServerStarted(applicationContext)
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "请在系统设置中为本应用开启“通知使用权”，通知桥才会收到回调", Toast.LENGTH_LONG).show()
                 }
             }
             .setNegativeButton("取消", null)

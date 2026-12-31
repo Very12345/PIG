@@ -50,6 +50,7 @@ platforms/android/
             ├── PigKeepAliveService.kt      # 前台保活 + WakeLock 滚动续期 + 健康监管退避拉起 + ASR/电源桥启停
             ├── TermuxCommandBridge.kt      # RUN_COMMAND 位置参数启动脚本 + /health JSON 健康确认
             ├── BootCompletedReceiver.kt    # 开机拉起保活服务（尊重 keepalive_enabled opt-in + 有限重试）
+            ├── NotificationBridgeService.kt # 只读通知监听桥（opt-in 默认关闭 + 包名白名单 + 回环 Bearer 拉取；未做真机验收）
             ├── SherpaAsrBridge.kt          # Paraformer ASR：反射调用官方 sherpa-onnx AAR API（无自定义 JNI 符号）
             ├── LoopbackAsrHttpServer.kt    # 127.0.0.1 回环 + 常量时间 Bearer 校验的最小 HTTP ASR 服务
             └── PowerTelemetryBridge.kt     # 电池遥测读取与 /v1/energy/report 上报（Bearer 可配置）

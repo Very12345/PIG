@@ -362,7 +362,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 2. **外部平台专用 Connector 与账号参数**：
    - 校内树洞、教务课表系统、PKUKnow、学校作业平台的专用登录与接口适配（对应 `U-01`~`U-04`）未预置真实站点参数，需用户填写地址/导出文件或使用通用接口；
    - 机械猪实体硬件 BLE/串口协议（`U-05`）未定义，当前 Pet 主要为软件桌宠与通用 `PetAdapter` 接口；
-   - Android 微信 `NotificationListenerService` 原生通知监听桥尚未接通（场景 9 目前只能处理手动/接口送入的通知文本，不能直接读取手机微信通知栏）。
+   - Android `NotificationListenerService` 原生只读通知桥**代码已接入**（`NotificationBridgeService.kt` 与 Manifest `BIND_NOTIFICATION_LISTENER_SERVICE` 声明、主界面「连接」菜单第 5 项显式开关与必填包名白名单弹窗，默认关闭、白名单为空绝不采集、不读 Action/RemoteInput、仅存内存环形缓冲、仅回环 Bearer 只读 GET `/v1/notifications` 拉取，`assembleDebug` 离线编译通过，见 F-31）；但**尚未在真机上开启“通知使用权”并接入微信完成端到端验收**，Termux 侧把回环拉取到的通知喂给场景 9 仍需配置 Bearer token 与拉取脚本，因此场景 9 仍只能按手动/接口输入处理，不能声明微信通知栏自动读取已验收。
 3. **Android 原生壳深层集成**：
    - 当前 Kotlin 壳以 WebView + 悬浮窗 + 保活服务框架为主，尚未完成把完整 Node Runtime 内嵌进 APK 并在应用内直接拉起；
    - Termux 跨 UID 外部监管依赖 Android `specialUse` 前台服务 + Termux `RUN_COMMAND` 广播拉起，且本地保活/开机自启已改为用户在 `MainActivity` 连接菜单显式开启后才生效（`pig_shell.keepalive_enabled` 默认 `false`），跨 UID 直接拉起 Node 子进程未达到 ADR-0010 的同 UID 无缝自启形态（详见 `platforms/android/README.md`）；
@@ -387,7 +387,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 ### P1 — 场景真实闭环与多端原生能力
 - 提供 `U-01`~`U-04` 外部参数后实现树洞、课表、讲座、作业平台与真实邮箱 OAuth/IMAP 的专用 Connector 与端到端验收；明确 `U-06` 隐私偏好开关界面。
-- Android 原生剩余：WebView 文件选择、麦克风运行时权限、Termux 受控拉起与 `PigKeepAliveService` 在 `MainActivity` 的用户显式开关/开机自启均已接入（默认关闭，见 F-19）；仍需在真机上完成装机回归验证、实现 `NotificationListenerService` 通知监听桥，并评估完整 Node Runtime 内嵌 APK 方案。
+- Android 原生剩余：WebView 文件选择、麦克风运行时权限、Termux 受控拉起、`PigKeepAliveService` 在 `MainActivity` 的用户显式开关/开机自启（F-19）与 `NotificationBridgeService` 原生只读通知桥代码（F-31）均已接入并编译通过；仍需在真机上完成装机回归与通知使用权授权后微信通知链路验收、打通 Termux 回环拉取到场景 9 的管道，并评估完整 Node Runtime 内嵌 APK 方案。
 - HarmonyOS 在 DevEco 模拟器/真机完成签名安装、SAS 配对、聊天/语音/审批闭环测试。
 - 推进原生 WASAPI 双路硬件采集后端（实现 `AudioCaptureSource` 且 `isRealDevice: true`）接入 S06（F-01，接口与 `DualChannelCaptureSession` 已就绪）、ADR-0013 MV3 扩展在真实浏览器人工加载联调（F-02b）与真实桌面 Linux `secret-tool` 现场复验（F-03b）。Vault-backed OAuth token 存储（F-03a/F-18）与 MV3 选 tab 桥代码（F-02a）已完成。
 
@@ -404,7 +404,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 以下问题在当前代码库中**仍然存在**，请在部署和依赖相关功能前知悉：
 
 1. **场景 4 仍不能自动发帖或代操作你已登录的 ChatGPT 网页版**：Tier-2 `BrowserProfileHost` 与 Tier-1 `BrowserTabBridgeHost` 代码均已实现，S04 也已支持 opt-in 通过 `input.browserReader` 或 `input.tabBridge`（配 `bindingId`/`localToken`）读取页面 DOM 文本作为不可信参考上下文喂给模型讨论；但仍不会自动登录 ChatGPT、向网页内自动发帖或代你点击操作，`chatGptWebUsed` 恒为 `false`。未传浏览器桥且未配置外部模型 Provider 时，该场景仍走 `provider_chat_substitute` 降级路径并如实标注非 `full`。
-2. **15 个场景中多数校园/社交/硬件场景仍是“桥接就绪 + 外部参数待填”**：没有真实树洞/教务/PKUKnow/作业平台账号与接口参数、没有 Android 通知监听原生桥时，对应场景返回 `mock_fixture` 或明确缺失项说明，不能算真实场景已验收。
+2. **15 个场景中多数校园/社交/硬件场景仍是“桥接就绪 + 外部参数待填”**：没有真实树洞/教务/PKUKnow/作业平台账号与接口参数时，对应场景返回 `mock_fixture` 或明确缺失项说明；Android 原生通知桥（`NotificationBridgeService`）虽已写好代码，但未做真机授权与微信通知联调、且尚未自动接入场景 9 输入管道时，同样不能算场景 9 真实验收。
 3. **Android 原生壳的剩余限制（部分已修代码、待真机验证）**：代码层已补齐 `WebChromeClient` 文件选择器与 `onPermissionRequest` 可信源麦克风授权、`RECORD_AUDIO`/`CAMERA` 权限声明、悬浮小猪前台服务化（`FloatingPetService`）与打开 App 自动拉起（手动关闭除外），且 Debug APK 可编译通过；管理 Termux Node 的 `PigKeepAliveService` 现已在 `MainActivity`「连接」菜单提供显式开关并在开启后随 App 启动自启（默认关闭，`BootCompletedReceiver` 仅在 `keepalive_enabled=true` 时于开机拉起）。但**上述保活/开机自启链路与整体壳行为尚未在本次改动后完成真机装机回归验证**，完整 Node Runtime 也未内嵌进 APK。若 APK 内网页能力异常，手机自带浏览器直接访问 `http://<电脑IP>:17890/mobile/` 可作为备选。
 4. **Workflow / Agent 并发的剩余边界（早期“Workflow 全串行、无 Agent 并发池”表述已过期修正）**：Workflow 同一拓扑波次（`dependsOn` 均已完成）的无依赖步骤已按 `maxConcurrency` 有界并发执行（`Promise.all` 运行 ready wave，多步波次用 `waveLastOutput`/`waveSnapshotResults` 快照隔离 `lastOutput`，波内有兄弟步骤审批挂起时仍先持久化已成功兄弟输出并在 resume 时跳过重跑，测试见 `tests/workflow-parallel-sse-streaming-sync.test.ts`）；Agent 也已具备有界并发委派池 `delegateBatch`（`maxConcurrentChildren` 默认 4、上限 32，预算原子预扣，能力 `agent.delegate_batch`）。**仍存在的限制**：单次 `delegate` 调用与 Agent ReAct 主循环每轮工具调用仍为顺序同步等待（保证审批中断、预算与污点记账的顺序语义）；工作流并发宽度受 `maxConcurrency` 参数与单进程执行预算约束。SSE `/v1/stream/:taskId` 在 `resumeTask` 后沿用同一 `attemptId`（`attempt_id` 建任务后不可变）与单调 `chunkSeq`，同一在线 SSE 连接可跨暂停/resume 持续接收（已有同文件 SSE 跨 resume 不断连测试覆盖）。
 5. **沙箱隔离强度的边界**：Tier-P 插件与 Unit 子进程目前主要依赖“独立进程 + 干净环境变量 + 白名单 RPC 代理”，未默认施加 Windows 低完整性级别/AppContainer 或 Linux seccomp/namespace 强内核隔离；恶意原生代码若被直接编译进白名单原生模块仍拥有宿主用户权限。`node:vm` 已禁用。
