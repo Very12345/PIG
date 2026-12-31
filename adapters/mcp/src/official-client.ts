@@ -1,4 +1,5 @@
 import type { Readable } from 'node:stream';
+import crypto from 'node:crypto';
 import { PigException } from '@pig/contract';
 import type { CapabilityDescriptor } from '@pig/contract';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -46,7 +47,8 @@ export interface McpOAuth21ProviderOptions {
 
 /** OAuth 2.1 public client (authorization_code + PKCE S256, dynamic client registration via official SDK). */
 export class McpOAuthClientProvider implements OAuthClientProvider {
-  private readonly redirectUrlValue: string;
+  private redirectUrlValue: string;
+  private stateValue?: string;
   private readonly clientName: string;
   private readonly scopeValue?: string;
   readonly clientMetadataUrl?: string;
@@ -72,6 +74,17 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
 
   get redirectUrl(): string {
     return this.redirectUrlValue;
+  }
+
+  /** Update redirect_uri (e.g. to a dynamically allocated loopback callback listener port before starting flow). */
+  setRedirectUrl(url: string): void {
+    this.redirectUrlValue = String(url);
+  }
+
+  /** CSRF state parameter consumed by official SDK auth() so authorization URLs carry an unguessable state. */
+  state(): string {
+    if (!this.stateValue) this.stateValue = crypto.randomBytes(24).toString('base64url');
+    return this.stateValue;
   }
 
   get clientMetadata(): OAuthClientMetadata {
@@ -104,6 +117,7 @@ export class McpOAuthClientProvider implements OAuthClientProvider {
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
     this.tokensValue = tokens;
+    this.stateValue = undefined; // rotate CSRF state for any subsequent authorization flow
     await this.storage?.saveTokens?.(tokens);
   }
 

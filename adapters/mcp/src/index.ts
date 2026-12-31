@@ -34,3 +34,5 @@ export type {
 export { VaultOAuthStorage } from './oauth-vault-storage.js';
 export type { OAuthSecretVault } from './oauth-vault-storage.js';
 export type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
+export { startOAuthLoopbackCallback, authorizeMcpClientOAuthViaLoopback } from './oauth-loopback.js';
+export type { OAuthLoopbackListenerOptions, OAuthLoopbackListenerHandle } from './oauth-loopback.js';
