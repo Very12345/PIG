@@ -16,7 +16,8 @@ import { PigException } from '@pig/contract';
 import { SqliteDb, HlcClock } from '@pig/storage';
 import { PolicyEngine } from '@pig/policy';
 import { CredentialVault } from '@pig/vault';
-import { EventBus } from '@pig/events';
+import { EventBus, OtlpTraceExporter } from '@pig/events';
+import type { OtlpTraceExporterOptions } from '@pig/events';
 import { DataCore } from '@pig/data-core';
 import { MemoryCore } from '@pig/memory-core';
 import { ContextManager } from '@pig/context';
@@ -1257,6 +1258,9 @@ export class NodeRuntime {
 
   private browserTabBridgeManager?: BrowserTabBridgeManager;
   private accountBindingRegistry?: AccountBindingRegistry;
+  private otlpExporter?: OtlpTraceExporter;
+  private otlpExporterDetach?: () => void;
+  private lastOtlpStats?: ReturnType<OtlpTraceExporter['stats']>;
 
   getBrowserTabBridgeManager(): BrowserTabBridgeManager {
     if (!this.browserTabBridgeManager) this.browserTabBridgeManager = new BrowserTabBridgeManager(this);
@@ -1272,6 +1276,54 @@ export class NodeRuntime {
   }
 
   /** Shared AccountBinding metadata registry backed by runtime SQLite and CredentialVault (never stores plaintext secrets). */
+  getOtlpTraceExporterStatus(): { active: boolean; stats: ReturnType<OtlpTraceExporter['stats']> | null } {
+    return {
+      active: Boolean(this.otlpExporter && !this.otlpExporter.stats().closed),
+      stats: this.otlpExporter ? this.otlpExporter.stats() : (this.lastOtlpStats ?? null),
+    };
+  }
+
+  /** Explicit opt-in start of OTLP export: requires enabled:true and non-empty approvedBy. Validates config BEFORE replacing any active exporter. */
+  async startOtlpTraceExporter(
+    opts: OtlpTraceExporterOptions & { pattern?: string; approvedBy?: string },
+  ): Promise<{ active: boolean; stats: ReturnType<OtlpTraceExporter['stats']> | null }> {
+    const approvedBy = typeof opts?.approvedBy === 'string' ? opts.approvedBy.trim() : '';
+    if (!approvedBy) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'startOtlpTraceExporter requires non-empty approvedBy for outbound trace export', { retryable: false });
+    }
+    if (opts.enabled !== true) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'startOtlpTraceExporter requires explicit enabled: true (default stays OFF)', { retryable: false });
+    }
+    const next = new OtlpTraceExporter({ ...opts, enabled: true });
+    const pattern = typeof opts.pattern === 'string' && opts.pattern ? opts.pattern : 'ai.pig.*';
+    if (this.otlpExporter) {
+      await this.stopOtlpTraceExporter();
+    }
+    this.otlpExporter = next;
+    this.otlpExporterDetach = next.attachEventBus(this.events, pattern);
+    next.start();
+    this.lastOtlpStats = undefined;
+    try {
+      this.events?.publish?.({ type: 'ai.pig.observability.otlp.started', source: this.nodeId, data: { endpoint: next.endpoint, approvedBy } });
+    } catch { /* ignore audit event publish failure */ }
+    return this.getOtlpTraceExporterStatus();
+  }
+
+  async stopOtlpTraceExporter(): Promise<{ active: boolean; stats: ReturnType<OtlpTraceExporter['stats']> | null }> {
+    const exp = this.otlpExporter;
+    if (exp) {
+      try { this.otlpExporterDetach?.(); } catch { /* ignore */ }
+      this.otlpExporterDetach = undefined;
+      try { await exp.close(); } catch { /* ignore */ }
+      this.lastOtlpStats = exp.stats();
+      this.otlpExporter = undefined;
+      try {
+        this.events?.publish?.({ type: 'ai.pig.observability.otlp.stopped', source: this.nodeId, data: { exportedSpans: this.lastOtlpStats.exportedSpans } });
+      } catch { /* ignore */ }
+    }
+    return this.getOtlpTraceExporterStatus();
+  }
+
   getAccountBindingRegistry(): AccountBindingRegistry {
     if (!this.accountBindingRegistry) {
       this.accountBindingRegistry = new AccountBindingRegistry({ db: this.db, vault: this.vault });
@@ -2418,6 +2470,9 @@ export class NodeRuntime {
     this.started = false;
     if (this.mcpExternalManager) {
       try { await this.mcpExternalManager.closeAll(); } catch { /* ignore */ }
+    }
+    if (this.otlpExporter) {
+      try { await this.stopOtlpTraceExporter(); } catch { /* ignore */ }
     }
     if (this.browserTabBridgeManager) {
       try { await this.browserTabBridgeManager.stop(); } catch { /* ignore */ }

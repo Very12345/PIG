@@ -113,6 +113,8 @@ export function requiredScopeForRequest(
   if (pathname === '/v1/account-bindings') return m === 'GET' ? 'cores:read' : 'admin';
   if (pathname === '/v1/account-bindings/update' || pathname === '/v1/account-bindings/delete') return 'admin';
   if (pathname === '/v1/account-bindings/check-target') return 'cores:read';
+  if (pathname === '/v1/observability/otlp') return 'cores:read';
+  if (pathname === '/v1/observability/otlp/start' || pathname === '/v1/observability/otlp/stop') return 'admin';
   if (pathname === '/v1/energy/autonomy-ladder') return m === 'GET' ? 'cores:read' : 'admin';
   if (pathname.startsWith('/v1/energy/autonomy-ladder/')) return 'admin';
   if (pathname === '/v1/energy/mode-schedules' || pathname.startsWith('/v1/energy/mode-schedules/')) {

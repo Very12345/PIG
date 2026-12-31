@@ -1148,6 +1148,34 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
+      if (method === 'GET' && pathname === '/v1/observability/otlp') {
+        sendJson(res, 200, { ok: true, ...runtime.getOtlpTraceExporterStatus() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/observability/otlp/start') {
+        const body = await readJsonBody(req);
+        const out = await runtime.startOtlpTraceExporter({
+          endpoint: String(body.endpoint ?? ''),
+          enabled: body.enabled === true,
+          ...(body.serviceName !== undefined ? { serviceName: String(body.serviceName) } : {}),
+          ...(body.serviceInstanceId !== undefined ? { serviceInstanceId: String(body.serviceInstanceId) } : {}),
+          ...(body.maxQueueSize !== undefined ? { maxQueueSize: Number(body.maxQueueSize) } : {}),
+          ...(body.batchSize !== undefined ? { batchSize: Number(body.batchSize) } : {}),
+          ...(body.flushIntervalMs !== undefined ? { flushIntervalMs: Number(body.flushIntervalMs) } : {}),
+          ...(body.timeoutMs !== undefined ? { timeoutMs: Number(body.timeoutMs) } : {}),
+          ...(body.allowInsecureHttp !== undefined ? { allowInsecureHttp: body.allowInsecureHttp === true } : {}),
+          ...(body.headers && typeof body.headers === 'object' ? { headers: body.headers as Record<string, string> } : {}),
+          ...(body.pattern !== undefined ? { pattern: String(body.pattern) } : {}),
+          ...(body.approvedBy !== undefined ? { approvedBy: String(body.approvedBy) } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/observability/otlp/stop') {
+        const out = await runtime.stopOtlpTraceExporter();
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
       if (method === 'GET' && pathname === '/v1/account-bindings') {
         const reg = runtime.getAccountBindingRegistry();
         const id = url.searchParams.get('accountId');
