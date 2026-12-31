@@ -1,4 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import { validatePosixRlimits, planPosixRlimitCommand } from './posix-rlimits.js';
+import type { PosixRlimitLimits, PosixCommandLaunchPlan } from './posix-rlimits.js';
 import type { ConnectorResult } from './types.js';
 import { extractAllowedHostsFromSpec } from './utils.js';
 
@@ -26,6 +29,8 @@ export interface TierPConnectorHostOptions {
   proxyHttp?: (req: Record<string, any>, resolvedHeaders: Record<string, string>) => Promise<unknown>;
   onEvent?: (ev: any) => void;
   maxResponseBytes?: number;
+  /** Optional POSIX rlimits applied via Linux prlimit command wrapper (fail-closed before spawn on non-Linux). */
+  resourceLimits?: PosixRlimitLimits;
 }
 
 interface PendingCall {
@@ -83,6 +88,8 @@ export class TierPConnectorHost {
   readonly maxResponseBytes: number;
 
   private proc: ChildProcess | null = null;
+  private readonly resourceLimits?: PosixRlimitLimits;
+  private appliedResourceLaunch: PosixCommandLaunchPlan['applied'] | null = null;
   private nextId = 1;
   private pending = new Map<number | string, PendingCall>();
   private stdoutBuf = '';
@@ -91,6 +98,7 @@ export class TierPConnectorHost {
   private lastSpawnEnvKeys: string[] = [];
 
   constructor(opts: TierPConnectorHostOptions) {
+    // resourceLimits validated before any spawn below
     this.command = opts.command;
     this.args = opts.args ?? [];
     this.cwd = opts.cwd;
@@ -103,6 +111,7 @@ export class TierPConnectorHost {
     this.proxyHttp = opts.proxyHttp;
     this.onEvent = opts.onEvent;
     this.maxResponseBytes = opts.maxResponseBytes ?? 2 * 1024 * 1024;
+    this.resourceLimits = validatePosixRlimits(opts.resourceLimits);
   }
 
   get nonJsonLineCount(): number {
@@ -333,12 +342,31 @@ export class TierPConnectorHost {
     }
   }
 
+  getResourceLimitsStatus(): { configured: PosixRlimitLimits; applied: PosixCommandLaunchPlan['applied'] | null } {
+    return {
+      configured: { ...(this.resourceLimits ?? {}) },
+      applied: this.appliedResourceLaunch
+        ? { ...this.appliedResourceLaunch, posixRlimits: { ...this.appliedResourceLaunch.posixRlimits } }
+        : null,
+    };
+  }
+
   ensureStarted(): ChildProcess {
     if (this.proc && this.proc.exitCode === null && !this.proc.killed) {
       return this.proc;
     }
     const env = this.buildSanitizedEnv();
-    const proc = spawn(this.command, this.args, {
+    const prlimitPath = '/usr/bin/prlimit';
+    const launch = planPosixRlimitCommand({
+      command: this.command,
+      args: this.args,
+      limits: this.resourceLimits,
+      platform: process.platform,
+      prlimitPath,
+      prlimitExists: fs.existsSync(prlimitPath),
+    });
+    this.appliedResourceLaunch = launch.applied;
+    const proc = spawn(launch.command, launch.args, {
       shell: false,
       cwd: this.cwd,
       env,

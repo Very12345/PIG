@@ -61,3 +61,5 @@ export { SubprocessTierWHost, KNOWN_WASM_HOST_IMPORTS } from './tier-w-subproces
 export type { SubprocessTierWHostOptions } from './tier-w-subprocess-host.js';
 export { AccountBindingSchema, AccountBindingRegistry, isTargetUrlAllowedForBinding } from './account-binding.js';
 export type { AccountBinding, AccountSecretVaultProxy } from './account-binding.js';
+export { validatePosixRlimits, planPosixRlimitCommand, resolveManifestPosixRlimits } from './posix-rlimits.js';
+export type { PosixRlimitLimits, PosixCommandLaunchPlan } from './posix-rlimits.js';

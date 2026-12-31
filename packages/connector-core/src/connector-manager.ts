@@ -12,6 +12,7 @@ import {
   extractAllowedHostsFromSpec,
   validateJsonSchema,
 } from './utils.js';
+import { resolveManifestPosixRlimits } from './posix-rlimits.js';
 import { TierPConnectorHost } from './tier-p-host.js';
 import { SubprocessTierWHost } from './tier-w-subprocess-host.js';
 import type { PackageVerifier } from './package-verifier.js';
@@ -916,6 +917,7 @@ export class ConnectorManager {
         cwd: path.dirname(childScript),
         timeoutMs,
         manifest: { ...mergedHint, sandboxTier: 'P' },
+        resourceLimits: resolveManifestPosixRlimits(mergedHint as Record<string, unknown>),
         allowedHosts: extractAllowedHostsFromSpec(mergedHint),
         vault: this.opts.vault,
       });
