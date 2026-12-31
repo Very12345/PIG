@@ -67,3 +67,5 @@ export * from './lan-discovery.js';
 export * from './node-transport-auth.js';
 export { deriveSasCode, detectTailscale } from './remote-core.js';
 export { loadOrCreateVaultIdentity } from './setup-core.js';
+export { relayDisplayDocumentToPeer, validateDisplayRelayBaseUrl } from './display-peer-relay.js';
+export type { DisplayPeerRelayOptions, DisplayDocumentRelayAction } from './display-peer-relay.js';

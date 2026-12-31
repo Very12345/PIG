@@ -107,3 +107,4 @@ jobs:
           tests/plugin-platform-requirements-gate.test.ts
           tests/memory-pending-reextract-runtime.test.ts
           tests/deployment-policy-data-replicas.test.ts
+          tests/display-peer-relay.test.ts

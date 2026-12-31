@@ -17,6 +17,8 @@ import { SqliteDb, HlcClock } from '@pig/storage';
 import { PolicyEngine } from '@pig/policy';
 import { CredentialVault } from '@pig/vault';
 import { EventBus, OtlpTraceExporter } from '@pig/events';
+import { relayDisplayDocumentToPeer } from './display-peer-relay.js';
+import type { DisplayPeerRelayOptions, DisplayDocumentRelayAction } from './display-peer-relay.js';
 import type { OtlpTraceExporterOptions } from '@pig/events';
 import { DataCore } from '@pig/data-core';
 import { MemoryCore, CORE_PREDICATES } from '@pig/memory-core';
@@ -1345,6 +1347,15 @@ export class NodeRuntime {
   }
 
   /** Shared AccountBinding metadata registry backed by runtime SQLite and CredentialVault (never stores plaintext secrets). */
+  /** Outbound signed relay of a Display document op to a peer Node (peer must trust this node Ed25519 key). */
+  async relayDisplayDocumentToPeer(
+    peerBaseUrl: string,
+    action: DisplayDocumentRelayAction | string,
+    body: Record<string, unknown>,
+    opts?: DisplayPeerRelayOptions,
+  ) {
+    return relayDisplayDocumentToPeer({ remote: this.remote, fetchFn: opts?.fetchFn }, peerBaseUrl, action, body, opts);
+  }
   getOtlpTraceExporterStatus(): { active: boolean; stats: ReturnType<OtlpTraceExporter['stats']> | null } {
     return {
       active: Boolean(this.otlpExporter && !this.otlpExporter.stats().closed),
