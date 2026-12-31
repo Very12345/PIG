@@ -1,5 +1,5 @@
 {
-  "startedAt": "2026-12-31T00:22:25.127Z",
+  "startedAt": "2026-12-31T01:56:01.646Z",
   "node": "v24.22.1",
   "uiSync": {
     "uiCode": 0,
@@ -11,22 +11,22 @@
   },
   "lintPrivacy": {
     "code": 0,
-    "tail": "[lint-privacy] OK (4422 candidate files checked, 0 privacy leaks)"
+    "tail": "[lint-privacy] OK (4424 candidate files checked, 0 privacy leaks)"
   },
   "typecheck": {
     "code": 0,
-    "tail": "packages/energy-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/display-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/context typecheck: Done\npackages/evolution-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/display-core typecheck: Done\npackages/memory-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/energy-core typecheck: Done\npackages/routine-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/data-core typecheck: Done\npackages/workflow-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/evolution-core typecheck: Done\npackages/connector-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/routine-core typecheck: Done\npackages/provider-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/memory-core typecheck: Done\npackages/workflow-core typecheck: Done\npackages/agent-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/connector-core typecheck: Done\npackages/provider-core typecheck: Done\npackages/agent-core typecheck: Done\npackages/runtime typecheck$ tsc --noEmit -p tsconfig.json\npackages/runtime typecheck: Done\napps/cli typecheck$ tsc --noEmit -p tsconfig.json\napps/cli typecheck: Done\n"
+    "tail": "packages/policy typecheck: Done\npackages/energy-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/context typecheck: Done\npackages/evolution-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/display-core typecheck: Done\npackages/memory-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/energy-core typecheck: Done\npackages/routine-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/data-core typecheck: Done\npackages/workflow-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/evolution-core typecheck: Done\npackages/connector-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/routine-core typecheck: Done\npackages/provider-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/memory-core typecheck: Done\npackages/workflow-core typecheck: Done\npackages/agent-core typecheck$ tsc --noEmit -p tsconfig.json\npackages/connector-core typecheck: Done\npackages/provider-core typecheck: Done\npackages/agent-core typecheck: Done\npackages/runtime typecheck$ tsc --noEmit -p tsconfig.json\npackages/runtime typecheck: Done\napps/cli typecheck$ tsc --noEmit -p tsconfig.json\napps/cli typecheck: Done\n"
   },
   "build": {
     "code": 0,
-    "tail": "units/embedding-bge build$ tsc -p tsconfig.json\npackages/vault build: Done\nunits/ocr-contract build$ tsc -p tsconfig.json\nunits/code-exec build: Done\nunits/power-pc build$ tsc -p tsconfig.json\nunits/asr-paraformer build: Done\npackages/policy build$ tsc -p tsconfig.json\nunits/embedding-bge build: Done\npackages/calc-core build$ tsc -p tsconfig.json\nunits/ocr-contract build: Done\npackages/context build$ tsc -p tsconfig.json\nunits/power-pc build: Done\npackages/data-core build$ tsc -p tsconfig.json\npackages/calc-core build: Done\npackages/display-core build$ tsc -p tsconfig.json\npackages/policy build: Done\npackages/energy-core build$ tsc -p tsconfig.json\npackages/context build: Done\npackages/evolution-core build$ tsc -p tsconfig.json\npackages/display-core build: Done\npackages/memory-core build$ tsc -p tsconfig.json\npackages/energy-core build: Done\npackages/routine-core build$ tsc -p tsconfig.json\npackages/data-core build: Done\npackages/workflow-core build$ tsc -p tsconfig.json\npackages/evolution-core build: Done\npackages/connector-core build$ tsc -p tsconfig.json\npackages/routine-core build: Done\npackages/provider-core build$ tsc -p tsconfig.json\npackages/memory-core build: Done\npackages/workflow-core build: Done\npackages/agent-core build$ tsc -p tsconfig.json\npackages/provider-core build: Done\npackages/connector-core build: Done\npackages/agent-core build: Done\npackages/runtime build$ tsc -p tsconfig.json && node -e \"const fs=require('node:fs');for(const f of ['unit-host-child.mjs','plugin-host-child.mjs'])fs.copyFileSync('src/'+f,'dist/'+f)\"\npackages/runtime build: Done\napps/cli build$ tsc -p tsconfig.json\napps/cli build: Done\n"
+    "tail": "units/embedding-bge build$ tsc -p tsconfig.json\npackages/vault build: Done\nunits/ocr-contract build$ tsc -p tsconfig.json\nunits/asr-paraformer build: Done\nunits/power-pc build$ tsc -p tsconfig.json\nunits/code-exec build: Done\npackages/policy build$ tsc -p tsconfig.json\nunits/embedding-bge build: Done\npackages/calc-core build$ tsc -p tsconfig.json\nunits/ocr-contract build: Done\npackages/context build$ tsc -p tsconfig.json\nunits/power-pc build: Done\npackages/data-core build$ tsc -p tsconfig.json\npackages/policy build: Done\npackages/display-core build$ tsc -p tsconfig.json\npackages/calc-core build: Done\npackages/energy-core build$ tsc -p tsconfig.json\npackages/context build: Done\npackages/evolution-core build$ tsc -p tsconfig.json\npackages/display-core build: Done\npackages/memory-core build$ tsc -p tsconfig.json\npackages/energy-core build: Done\npackages/routine-core build$ tsc -p tsconfig.json\npackages/data-core build: Done\npackages/workflow-core build$ tsc -p tsconfig.json\npackages/evolution-core build: Done\npackages/connector-core build$ tsc -p tsconfig.json\npackages/routine-core build: Done\npackages/provider-core build$ tsc -p tsconfig.json\npackages/memory-core build: Done\npackages/workflow-core build: Done\npackages/agent-core build$ tsc -p tsconfig.json\npackages/connector-core build: Done\npackages/provider-core build: Done\npackages/agent-core build: Done\npackages/runtime build$ tsc -p tsconfig.json && node -e \"const fs=require('node:fs');for(const f of ['unit-host-child.mjs','plugin-host-child.mjs'])fs.copyFileSync('src/'+f,'dist/'+f)\"\npackages/runtime build: Done\napps/cli build$ tsc -p tsconfig.json\napps/cli build: Done\n"
   },
   "tests": {
     "code": 0,
-    "passed": 754,
+    "passed": 756,
     "failed": 0,
     "skipped": 0,
-    "total": 754,
+    "total": 756,
     "failedFiles": 0,
     "failedFilePaths": [],
     "failedLines": []
@@ -35,7 +35,7 @@
     "initCode": 0,
     "initTail": "    {\n      \"name\": \"libc\",\n      \"ok\": true,\n      \"detail\": \"win32-ucrt/msvc\"\n    }\n  ]\n}\n"
   },
-  "finishedAt": "2026-12-31T00:32:47.966Z",
-  "durationSec": 623,
+  "finishedAt": "2026-12-31T02:04:11.948Z",
+  "durationSec": 490,
   "ok": true
 }

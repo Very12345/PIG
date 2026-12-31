@@ -1,9 +1,22 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
+import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { NodeRuntime } from '@pig/runtime';
+
+async function getFreeTcpPort(): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const p = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => resolve(p));
+    });
+  });
+}
 
 let rt: NodeRuntime | undefined;
 let cliChild: any;
@@ -60,7 +73,7 @@ describe('Cross-device mobile web (LAN bind + PWA + responsive CSS) and native A
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-lan-cli-'));
     dirs.push(dir);
     const cli = path.join(root, 'apps/cli/dist/cli.js');
-    const port = 29500 + Math.floor(Math.random() * 8000);
+    const port = await getFreeTcpPort();
 
     const line = await new Promise<string>((resolve, reject) => {
       cliChild = spawn(process.execPath, [cli, 'start', '--dir', dir, '--host', '0.0.0.0', '--port', String(port)], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });

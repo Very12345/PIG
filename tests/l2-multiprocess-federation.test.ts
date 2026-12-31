@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { fork, type ChildProcess } from 'node:child_process';
+import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,7 +61,15 @@ describe('Multi-OS-process L2 federation (two separate Node OS processes talking
     const dA = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-osp-a-'));
     const dB = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-osp-b-'));
     dirs.push(dA, dB);
-    const bPort = 26000 + Math.floor(Math.random() * 15000);
+    const bPort = await new Promise<number>((resolve, reject) => {
+      const srv = net.createServer();
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const a = srv.address();
+        const p = typeof a === 'object' && a ? a.port : 0;
+        srv.close(() => resolve(p));
+      });
+    });
 
     const cb = spawnNodeWorker({ role: 'B', dataDir: dB, port: bPort });
     const bPortResolved = await new Promise<number>((resolve, reject) => {

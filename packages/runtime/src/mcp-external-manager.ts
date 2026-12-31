@@ -1,7 +1,9 @@
+import { spawn } from 'node:child_process';
 import {
   OfficialMcpClient,
   McpOAuthClientProvider,
   VaultOAuthStorage,
+  authorizeMcpClientOAuthViaLoopback,
 } from '@pig/adapter-mcp';
 import type { OAuthSecretVault, OAuthClientProvider } from '@pig/adapter-mcp';
 import { PigException } from '@pig/contract';
@@ -23,6 +25,11 @@ export interface ExternalMcpServerConnectConfig {
     scope?: string;
     clientName?: string;
     authProvider?: OAuthClientProvider;
+    /** Default true when oauth set without accessToken: on OAuth challenge run local loopback callback flow automatically. */
+    autoLoopback?: boolean;
+    /** Custom browser opener; defaults to OS browser opener (never invoked in tests that supply openUrl). */
+    openUrl?: (authUrl: string) => Promise<void> | void;
+    loopbackTimeoutMs?: number;
   };
   timeoutMs?: number;
 }
@@ -32,6 +39,20 @@ export interface ExternalMcpConnectionInfo {
   transport: 'streamable-http' | 'stdio';
   capabilityIds: string[];
   connectedAtMs: number;
+  authorizationUrl?: string;
+}
+
+/** Open authorization URL in OS browser without shell string concatenation. */
+function defaultOpenSystemBrowser(url: string): Promise<void> {
+  return new Promise((resolve) => {
+    const child = process.platform === 'win32'
+      ? spawn('rundll32', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true })
+      : process.platform === 'darwin'
+        ? spawn('open', [url], { detached: true, stdio: 'ignore' })
+        : spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+    child.once('error', () => resolve());
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
 }
 
 /**
@@ -107,6 +128,21 @@ export class McpExternalServerManager {
 
     try {
       await client.start();
+    } catch (startErr) {
+      const canLoopback = cfg.transport === 'streamable-http'
+        && authProvider instanceof McpOAuthClientProvider
+        && Boolean(cfg.oauth)
+        && cfg.oauth?.autoLoopback !== false
+        && !cfg.accessToken;
+      if (!canLoopback) throw startErr;
+      const flow = await authorizeMcpClientOAuthViaLoopback(client, {
+        openUrl: cfg.oauth?.openUrl ? (u) => cfg.oauth!.openUrl!(u) : defaultOpenSystemBrowser,
+        ...(cfg.oauth?.loopbackTimeoutMs ? { timeoutMs: cfg.oauth.loopbackTimeoutMs } : {}),
+      });
+      void flow;
+    }
+
+    try {
       const entries = await client.toComputeHandlers();
       const capabilityIds: string[] = [];
       for (const entry of entries) {
@@ -125,6 +161,8 @@ export class McpExternalServerManager {
         transport: cfg.transport,
         capabilityIds: [...capabilityIds].sort(),
         connectedAtMs: Date.now(),
+        ...(authProvider instanceof McpOAuthClientProvider && authProvider.authorizationUrl
+          ? { authorizationUrl: authProvider.authorizationUrl.toString() } : {}),
       };
       this.connections.set(serverId, { client, capabilityIds, info });
       return info;

@@ -9,6 +9,7 @@ export type {
   SyncManifestObjectEntry,
   SyncHttpHandler,
   SyncHttpHandlerOptions,
+  IncrementalBucketSyncStats,
 } from './sync.js';
 export { parseObjectRef, makeFloatingRef, makePinnedRef, bucketIndex } from './refs.js';
 export { mergeText3 } from './diff3.js';

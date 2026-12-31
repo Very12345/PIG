@@ -170,11 +170,11 @@ export async function authorizeMcpClientOAuthViaLoopback(
     // Succeeded with existing tokens (e.g. from Vault storage): no browser redirect needed
     await handle.close();
     return { ok: true, alreadyAuthorized: true };
-  } catch {
+  } catch (startErr) {
     // Expected: redirect needed. Ensure authorizationUrl was produced (otherwise real connect failure).
     if (!provider.authorizationUrl) {
       await handle.close();
-      throw new PigException('PIG_UPSTREAM_ERROR', 'OAuth loopback flow failed before authorization URL was produced', { retryable: true });
+      throw new PigException('PIG_UPSTREAM_ERROR', `OAuth loopback flow failed before authorization URL was produced: ${String((startErr as Error)?.message || startErr).slice(0, 300)}`, { retryable: true });
     }
   }
 

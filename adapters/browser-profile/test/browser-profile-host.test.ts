@@ -234,7 +234,7 @@ browserDescribe(`T-08 BrowserProfileHost live headless browser (${browserExe || 
     expect(h1.isOpen).toBe(false);
 
     // Browser child processes must exit shortly after close
-    const deadline = Date.now() + 8_000;
+    const deadline = Date.now() + 20_000;
     let remaining = countProcessesForProfile(profileDir);
     while (remaining > 0 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 300));

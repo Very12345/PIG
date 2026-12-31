@@ -44,6 +44,8 @@ export interface SyncWithPeerOptions {
   streamBlobs?: boolean;
   /** Chunk size in bytes for resumable `.part` streaming blob pulls (default 256 KiB). */
   blobChunkBytes?: number;
+  /** Opt-in 256-bucket hash incremental manifest pull: fetch only changed-bucket entries over HTTP and skip unchanged buckets. */
+  incrementalBuckets?: boolean;
 }
 
 export interface PendingBlobInfo {
@@ -65,6 +67,18 @@ export interface SyncWithPeerResult {
   /** Meta-first deferred / failed blob fetches (metadata already visible locally). */
   pendingBlobs?: PendingBlobInfo[];
   metaStagedObjects?: number;
+  incrementalSync?: IncrementalBucketSyncStats;
+}
+
+export interface IncrementalBucketSyncStats {
+  used: boolean;
+  skippedBuckets: number;
+  fetchedBuckets: number;
+  skippedObjects: number;
+  fetchedBucketObjects: number;
+  manifestResponseBytes: number;
+  fullManifestBaselineObjects: number;
+  fallbackReason?: string;
 }
 
 export interface SyncObjectPackage {
@@ -112,6 +126,8 @@ export interface SyncManifestSummary {
   authorityCert?: AuthorityTransferCert | null;
   metaOnly?: boolean;
   aclFiltered?: boolean;
+  partialBuckets?: boolean;
+  requestedBuckets?: number[];
 }
 
 export type SyncHttpHandler = (req: {
@@ -189,7 +205,43 @@ function getAuthoritativeNodeId(core: DataCore, ns: string): string {
   return row?.authoritative_node_id ? String(row.authoritative_node_id) : core.nodeId;
 }
 
-function exportManifestSummary(core: DataCore, ns: string, opts?: { metaOnly?: boolean }): SyncManifestSummary {
+function exportManifestSummary(core: DataCore, ns: string, opts?: { metaOnly?: boolean; buckets?: Set<number> }): SyncManifestSummary {
+  if (opts?.buckets) {
+    const requested = [...opts.buckets].filter((b) => Number.isInteger(b) && b >= 0 && b < 256).sort((a, b) => a - b);
+    const root = core.getManifestRoot(ns) ?? core.snapshotManifestRootForSync(ns);
+    const objects: SyncManifestObjectEntry[] = [];
+    for (const b of requested) {
+      const entries = core.exportBucketEntries(ns, b);
+      for (const meta of entries) {
+        objects.push({
+          objectId: meta.objectId,
+          headVersionId: meta.headVersionId,
+          meta,
+          versionIds: core.listVersions(ns, meta.objectId).map((v) => v.versionId),
+          ...(core.getObjectAclSpec(ns, meta.objectId) ? { acl: core.getObjectAclSpec(ns, meta.objectId) } : {}),
+        });
+      }
+    }
+    objects.sort((a, b) => (a.objectId < b.objectId ? -1 : a.objectId > b.objectId ? 1 : 0));
+    const nsInfo = core.getNamespaceEpochInfo(ns);
+    return {
+      namespace: ns,
+      exists: objects.length > 0 || root !== null,
+      nodeId: core.nodeId,
+      authoritativeNodeId: getAuthoritativeNodeId(core, ns),
+      epoch: root?.epoch ?? nsInfo.epoch,
+      manifestCommitSeq: root?.manifestCommitSeq ?? nsInfo.manifestCommitSeq,
+      manifestRoot: root,
+      bucketHashes: root?.bucketHashes,
+      objects,
+      nsAcl: core.getNsAcl(ns),
+      storagePolicy: nsInfo.storagePolicy,
+      authorityPublicKeyPem: root?.signerPublicKeyPem ?? core.getPublicKeyPem(),
+      authorityCert: core.getAuthorityCert(ns),
+      partialBuckets: true,
+      requestedBuckets: requested,
+    };
+  }
   const metaOnly = opts?.metaOnly === true;
   const objects: SyncManifestObjectEntry[] = [];
   for (let i = 0; i < 256; i++) {
@@ -319,7 +371,20 @@ export function createSyncHttpHandler(dataCore: DataCore, opts?: SyncHttpHandler
         const perm = await checkSyncPermission(dataCore, handlerOpts, explicitCaller, 'read', 'read', ns, undefined);
         if (!perm.ok) return { status: statusForCode(perm.code), body: { ok: false, error: { code: perm.code, message: perm.message } } };
 
-        const summary = exportManifestSummary(dataCore, ns, { metaOnly: u.searchParams.get('metaOnly') === '1' });
+        let bucketsOpt: Set<number> | undefined;
+        if (u.searchParams.has('buckets')) {
+          const rawB = u.searchParams.get('buckets') || '';
+          if (rawB.trim() === '') {
+            bucketsOpt = new Set<number>();
+          } else {
+            const parts = rawB.split(',').map((x) => Number(x.trim()));
+            if (parts.length > 256 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+              throw new PigException('PIG_INVALID_ARGUMENT', 'buckets query must be 0..255 comma-separated integers (max 256)', { retryable: false });
+            }
+            bucketsOpt = new Set<number>(parts);
+          }
+        }
+        const summary = exportManifestSummary(dataCore, ns, { metaOnly: u.searchParams.get('metaOnly') === '1', ...(bucketsOpt ? { buckets: bucketsOpt } : {}) });
         // Filter per-object ACL-restricted entries so private object titles do not leak to namespace-only readers.
         const visible = summary.objects.filter((e) => dataCore.checkAccess(perm.principal, ns, e.objectId, 'read'));
         if (visible.length !== summary.objects.length) {
@@ -723,6 +788,26 @@ export async function runDataSync(
         details: { reason: 'manifest_signature_invalid' },
       });
     }
+    if (m.partialBuckets === true && !m.aclFiltered) {
+      // Partial bucket manifest: verify rootHash & signature above and each requested bucket hash over its returned entries.
+      const requested = Array.isArray(m.requestedBuckets) ? m.requestedBuckets : [];
+      const byBucket: PigObjectMeta[][] = Array.from({ length: 256 }, () => []);
+      for (const e of m.objects) {
+        const b = bucketIndex(e.objectId);
+        if (requested.includes(b)) byBucket[b].push(e.meta);
+      }
+      for (const b of requested) {
+        byBucket[b].sort((a, b2) => (a.objectId < b2.objectId ? -1 : a.objectId > b2.objectId ? 1 : 0));
+        const actual = computeBucketHash(byBucket[b]);
+        const expected = root.bucketHashes[b];
+        if (norm(expected) !== norm(actual)) {
+          throw new PigException('PIG_CONFLICT', `Remote partial manifest bucket ${b} hash mismatch`, {
+            details: { reason: 'bucket_hash_mismatch', bucketIndex: b, expected, actual },
+          });
+        }
+      }
+      return;
+    }
     if (!m.aclFiltered && m.objects.length > 0) {
       // Verify 256-bucket hashes over manifest objects (tamper on entries or bucketHashes is caught here).
       const byBucket: PigObjectMeta[][] = Array.from({ length: 256 }, () => []);
@@ -740,11 +825,95 @@ export async function runDataSync(
     }
   };
 
-  const fetchRemoteManifest = async (): Promise<SyncManifestSummary> => {
+  let lastIncrementalStats: IncrementalBucketSyncStats | undefined;
+  const fetchFullRemoteManifest = async (): Promise<SyncManifestSummary> => {
     const j = await doGetJson<SyncManifestSummary>('/v1/data/sync/manifest', { ns });
     const summary = { ...j, objects: Array.isArray(j?.objects) ? j.objects : [] };
     verifyRemoteSummary(summary);
     return summary;
+  };
+
+  const normBh = (s: string | undefined) => String(s ?? '').replace(/^sha256:/i, '').toLowerCase();
+  const fetchRemoteManifest = async (forInitialPull = false): Promise<SyncManifestSummary> => {
+    if (!forInitialPull || opts.incrementalBuckets !== true) {
+      lastIncrementalStats = undefined;
+      return fetchFullRemoteManifest();
+    }
+
+    // Step 1: fetch lightweight root summary with 0 requested buckets (no per-object version listing on server).
+    const head = await doGetJson<SyncManifestSummary>('/v1/data/sync/manifest', { ns, buckets: '' });
+    verifyRemoteSummary({ ...head, objects: [], partialBuckets: true, requestedBuckets: [] });
+    let bytes = Buffer.byteLength(JSON.stringify(head), 'utf8');
+
+    // Safety fallbacks -> full fetch: missing root/256 hashes, higher remote epoch, or ACL filtering
+    let localEpoch: number | undefined;
+    try { localEpoch = core.getNamespaceEpochInfo(ns).epoch; } catch { localEpoch = undefined; }
+    const canUseIncremental = Boolean(
+      head.manifestRoot && Array.isArray(head.bucketHashes) && head.bucketHashes.length === 256
+      && localEpoch !== undefined && head.epoch <= localEpoch,
+    );
+    if (!canUseIncremental) {
+      lastIncrementalStats = { used: false, skippedBuckets: 0, fetchedBuckets: 256, skippedObjects: 0, fetchedBucketObjects: 0, manifestResponseBytes: bytes, fullManifestBaselineObjects: 0, fallbackReason: 'no_local_root_or_epoch_mismatch' };
+      const full = await fetchFullRemoteManifest();
+      lastIncrementalStats.fullManifestBaselineObjects = full.objects.length;
+      return full;
+    }
+
+    // Compute local 256 bucket hashes from local bucket entries (local SQL only, zero network transfer).
+    const changedBuckets: number[] = [];
+    const localMetaByBucket: PigObjectMeta[][] = [];
+    for (let b = 0; b < 256; b++) {
+      const metas = core.exportBucketEntries(ns, b);
+      localMetaByBucket.push(metas);
+      if (normBh(computeBucketHash(metas)) !== normBh(head.bucketHashes![b])) changedBuckets.push(b);
+    }
+
+    // Step 2: fetch only changed buckets from remote.
+    const part: SyncManifestSummary = changedBuckets.length === 0
+      ? { ...head, objects: [], partialBuckets: true, requestedBuckets: [] }
+      : await (async () => {
+          const p = await doGetJson<SyncManifestSummary>('/v1/data/sync/manifest', { ns, buckets: changedBuckets.join(',') });
+          bytes += Buffer.byteLength(JSON.stringify(p), 'utf8');
+          return p;
+        })();
+
+    // Snapshot consistency & integrity: rootHash of second fetch must equal head rootHash; partial bucket hashes must match; no ACL filtering.
+    const rootStable = part.manifestRoot && head.manifestRoot && normBh(part.manifestRoot.rootHash) === normBh(head.manifestRoot.rootHash);
+    verifyRemoteSummary(part);
+    if (!rootStable || part.aclFiltered || (part.requestedBuckets || []).length !== changedBuckets.length) {
+      lastIncrementalStats = { used: false, skippedBuckets: 0, fetchedBuckets: 256, skippedObjects: 0, fetchedBucketObjects: 0, manifestResponseBytes: bytes, fullManifestBaselineObjects: 0, fallbackReason: 'concurrent_root_change_or_acl_filtered' };
+      const full = await fetchFullRemoteManifest();
+      lastIncrementalStats.fullManifestBaselineObjects = full.objects.length;
+      return full;
+    }
+
+    // Reconstruct complete downstream view from verified remote changed buckets + local unchanged buckets
+    // (unchanged bucket hashes equal remote -> local object meta/head identical, so pullPhase/convergeCanonicalView see identical view).
+    const localUnchangedCount = localMetaByBucket.reduce((sum, arr, b) => sum + (changedBuckets.includes(b) ? 0 : arr.length), 0);
+    const reconstructedLocalEntries: SyncManifestObjectEntry[] = [];
+    for (let b = 0; b < 256; b++) {
+      if (changedBuckets.includes(b)) continue;
+      for (const meta of localMetaByBucket[b]!) {
+        reconstructedLocalEntries.push({
+          objectId: meta.objectId,
+          headVersionId: meta.headVersionId,
+          meta,
+          versionIds: core.listVersions(ns, meta.objectId).map((v) => v.versionId),
+          ...(core.getObjectAclSpec(ns, meta.objectId) ? { acl: core.getObjectAclSpec(ns, meta.objectId) } : {}),
+        });
+      }
+    }
+    const fullObjects = [...part.objects, ...reconstructedLocalEntries].sort((a, b) => (a.objectId < b.objectId ? -1 : a.objectId > b.objectId ? 1 : 0));
+    lastIncrementalStats = {
+      used: true,
+      skippedBuckets: 256 - changedBuckets.length,
+      fetchedBuckets: changedBuckets.length,
+      skippedObjects: localUnchangedCount,
+      fetchedBucketObjects: part.objects.length,
+      manifestResponseBytes: bytes,
+      fullManifestBaselineObjects: fullObjects.length,
+    };
+    return { ...part, manifestRoot: head.manifestRoot, bucketHashes: head.bucketHashes, objects: fullObjects };
   };
 
   const syncNamespaceMetadataFromPeer = (remoteManifest: SyncManifestSummary): void => {
@@ -1222,7 +1391,7 @@ export async function runDataSync(
 
   let lastRemoteManifest: SyncManifestSummary | null = null;
   if (mode === 'pull' || mode === 'both') {
-    lastRemoteManifest = await fetchRemoteManifest();
+    lastRemoteManifest = await fetchRemoteManifest(true);
     await pullPhase(lastRemoteManifest);
   } else if (mode === 'push') {
     lastRemoteManifest = await fetchRemoteManifest();
@@ -1232,6 +1401,7 @@ export async function runDataSync(
     }
   }
 
+  const initialPullIncrementalStats = lastIncrementalStats;
   if (mode === 'push' || mode === 'both') {
     await pushPhase();
     // Refresh remote view after push so any authority-side merges/fast-forwards land locally too.
@@ -1266,6 +1436,7 @@ export async function runDataSync(
     conflictObjectIds: [...conflictIds],
     ...(pendingBlobsMap.size > 0 ? { pendingBlobs: [...pendingBlobsMap.values()] } : {}),
     ...(metaStagedObjects > 0 ? { metaStagedObjects } : {}),
+    ...(initialPullIncrementalStats ? { incrementalSync: initialPullIncrementalStats } : {}),
   };
 }
 

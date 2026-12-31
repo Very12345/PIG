@@ -1076,7 +1076,21 @@ async function scenario8OfflinePreflightEnergy(rt: any): Promise<ScenarioBody> {
     };
   } finally {
     try { r.energy.setMode(prevMode); } catch { /* ignore */ }
-    try { r.energy.setSnapshot(prevSnapshot); } catch { /* ignore */ }
+    try { r.energy.setSnapshot(prevSnapshot); } catch {
+      // Fallback: never leave synthetic 2% battery snapshot behind for subsequent scenarios.
+      try {
+        r.energy.setMode('Balanced');
+        r.energy.setSnapshot({
+          nodeId: r.nodeId,
+          powerSource: 'ac',
+          chargingState: 'charging',
+          isCharging: true,
+          netDischarging: false,
+          socPercent: 100,
+          thermal: { status: 'nominal', quality: 'measured' },
+        } as any);
+      } catch { /* ignore */ }
+    }
     try { r.capabilities.unregister(energyCapId); } catch { /* ignore */ }
   }
 }
@@ -1915,6 +1929,24 @@ export async function runScenario(runtime: NodeRuntime, n: number, opts?: RunSce
     const runner = SCENARIO_RUNNERS[n];
     if (!runner || !Number.isInteger(n) || n < 1 || n > 15) {
       throw new Error(`不支持的 scenarioId=${n}（有效范围 1..15）`);
+    }
+    // Scenario isolation: non-power scenarios must not inherit a leaked low-battery snapshot from scenario 8 / background sampler.
+    // Scenario 8 itself exercises battery/budget constraints and manages its own snapshot explicitly (skipped here).
+    if (n !== 8) {
+      try {
+        const snap = await (runtime.energy as any).getPowerSnapshot();
+        if (snap && snap.powerSource !== 'ac') {
+          runtime.energy.setSnapshot({
+            nodeId: runtime.nodeId,
+            powerSource: 'ac',
+            chargingState: 'charging',
+            isCharging: true,
+            netDischarging: false,
+            socPercent: 100,
+            thermal: { status: 'nominal', quality: 'measured' },
+          } as any);
+        }
+      } catch { /* best-effort demo baseline */ }
     }
     const body = await runner(runtime as any, opts);
     return {
