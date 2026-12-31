@@ -6770,6 +6770,180 @@
         }
       }
     },
+    "/v1/memory/pending-edges": {
+      "get": {
+        "summary": "自动同步路由 /v1/memory/pending-edges",
+        "tags": [
+          "多端与扩展"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "自动同步路由 /v1/memory/pending-edges",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/pending-edges/reextract": {
+      "post": {
+        "summary": "自动同步路由 /v1/memory/pending-edges/reextract",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/memory/propose": {
       "post": {
         "summary": "提交记忆（走 Provisional 五护栏）",

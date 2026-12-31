@@ -2777,7 +2777,7 @@ export class MemoryCore {
    */
   async reextractPendingEdges(
     extractFn: (item: MemoryItem) => Promise<ProposeEdgeInput | null> | ProposeEdgeInput | null,
-    opts?: { namespace?: string; limit?: number; batchId?: string },
+    opts?: { namespace?: string; limit?: number; batchId?: string; skip?: (item: MemoryItem) => boolean },
   ): Promise<{
     scanned: number;
     attempted: number;
@@ -2785,13 +2785,16 @@ export class MemoryCore {
     noReliableEdge: number;
     failed: number;
     skipped: number;
+    skippedByFilter: number;
     results: Array<{ memoryId: string; status: string; error?: string }>;
   }> {
     if (typeof extractFn !== 'function') {
       throw new PigException('PIG_INVALID_ARGUMENT', 'reextractPendingEdges requires an extractFn callback', { retryable: false });
     }
     const limit = opts?.limit !== undefined ? Math.max(1, Math.min(1000, Math.floor(opts.limit))) : undefined;
-    const items = this.listPendingEdges({ ...(opts?.namespace ? { namespace: opts.namespace } : {}), ...(limit !== undefined ? { limit } : {}) });
+    const listed = this.listPendingEdges({ ...(opts?.namespace ? { namespace: opts.namespace } : {}), ...(limit !== undefined ? { limit } : {}) });
+    const items = typeof opts?.skip === 'function' ? listed.filter((it) => !opts.skip!(it)) : listed;
+    const skippedByFilter = listed.length - items.length;
     const batchId = opts?.batchId ?? genId('reext-batch');
     let applied = 0;
     let noReliableEdge = 0;
@@ -2820,7 +2823,7 @@ export class MemoryCore {
       }
     }
 
-    return { scanned: items.length, attempted: items.length, applied, noReliableEdge, failed, skipped, results };
+    return { scanned: items.length, attempted: items.length, applied, noReliableEdge, failed, skipped, skippedByFilter, results };
   }
 
   /** Build a structured Skill draft from experience memories (pure deterministic, no LLM). */

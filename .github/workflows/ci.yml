@@ -105,3 +105,4 @@ jobs:
           tests/deployment-policy-local-probe.test.ts
           tests/otlp-runtime-lifecycle.test.ts
           tests/plugin-platform-requirements-gate.test.ts
+          tests/memory-pending-reextract-runtime.test.ts

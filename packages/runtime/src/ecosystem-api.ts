@@ -138,6 +138,8 @@ export function requiredScopeForRequest(
   if (pathname.startsWith('/v1/pet/voice')) return 'voice';
   if (pathname === '/v1/capabilities/invoke') return requiredScopeForCapability(String(body?.capabilityId || ''));
   if (pathname.startsWith('/v1/memory/query') || pathname.startsWith('/v1/memory/graph')) return 'memory:read';
+  if (pathname === '/v1/memory/pending-edges') return m === 'GET' ? 'memory:read' : 'memory:write';
+  if (pathname === '/v1/memory/pending-edges/reextract') return 'memory:write';
   if (pathname.startsWith('/v1/memory/')) return 'memory:write';
   if (pathname.startsWith('/v1/approvals')) {
     if (m === 'GET' && pathname === '/v1/approvals') return 'approvals:read';

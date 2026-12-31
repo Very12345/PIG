@@ -19,7 +19,7 @@ import { CredentialVault } from '@pig/vault';
 import { EventBus, OtlpTraceExporter } from '@pig/events';
 import type { OtlpTraceExporterOptions } from '@pig/events';
 import { DataCore } from '@pig/data-core';
-import { MemoryCore } from '@pig/memory-core';
+import { MemoryCore, CORE_PREDICATES } from '@pig/memory-core';
 import { ContextManager } from '@pig/context';
 import { ProviderCore } from '@pig/provider-core';
 import { EnergyCore } from '@pig/energy-core';
@@ -1273,6 +1273,75 @@ export class NodeRuntime {
 
   async startBrowserTabBridge(cfg: BrowserTabBridgeStartConfig): Promise<BrowserTabBridgeStatus> {
     return this.getBrowserTabBridgeManager().start(cfg);
+  }
+
+  /**
+   * Explicit re-extraction of pending_edges memories using real provider.complete (or caller-injected extractFn).
+   * Requires non-empty approvedBy; skips sensitivity='restricted' items; never fabricates triples (normalizeEdge validates).
+   */
+  async reextractPendingMemoryEdges(opts?: {
+    namespace?: string;
+    limit?: number;
+    approvedBy?: string;
+    extractFn?: (item: Record<string, unknown>) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
+  }): Promise<Record<string, unknown>> {
+    const approvedBy = typeof opts?.approvedBy === 'string' ? opts.approvedBy.trim() : '';
+    if (!approvedBy) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'reextractPendingMemoryEdges requires non-empty approvedBy', { retryable: false });
+    }
+    let extractFn: (item: any) => Promise<any>;
+    if (typeof opts?.extractFn === 'function') {
+      extractFn = opts.extractFn as (item: any) => Promise<any>;
+    } else {
+      const systemPrompt =
+        '你是严格的关系三元组抽取器。只从给定原文中抽取明确陈述、可确信的单个关系三元组。' +
+        '若原文没有明确可靠的关系或不确定，只输出 {"none": true}。' +
+        '允许的 predicate 仅限以下枚举（大写）：' + CORE_PREDICATES.join(', ') + '。' +
+        '输出且仅输出 JSON 对象：{"predicate":"...","objectLiteral":"..."} 或 {"predicate":"...","objectEntityId":"..."}，无可靠关系时输出 {"none":true}。禁止编造。';
+      extractFn = async (item: any) => {
+        if (!this.provider || typeof (this.provider as any).complete !== 'function') {
+          throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'no model provider available for pending_edges re-extraction', { retryable: false });
+        }
+        const res: any = await (this.provider as any).complete({
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: String(item?.body ?? '').slice(0, 2000) },
+          ],
+          maxTokens: 300,
+          temperature: 0,
+        });
+        const raw = typeof res === 'string' ? res : String(res?.content ?? res?.text ?? '');
+        let cleaned = raw.trim();
+        const fence = cleaned.match(/^```(?:json)?s*([sS]*?)s*```$/);
+        if (fence) cleaned = fence[1]!.trim();
+        const first = cleaned.indexOf('{');
+        const last = cleaned.lastIndexOf('}');
+        if (first < 0 || last <= first) return null;
+        let parsed: any;
+        try { parsed = JSON.parse(cleaned.slice(first, last + 1)); } catch { return null; }
+        if (!parsed || typeof parsed !== 'object' || parsed.none === true) return null;
+        if (typeof parsed.predicate !== 'string' || !parsed.predicate.trim()) return null;
+        return {
+          predicate: parsed.predicate.trim(),
+          ...(parsed.objectEntityId !== undefined && parsed.objectEntityId !== null && String(parsed.objectEntityId).trim() ? { objectEntityId: String(parsed.objectEntityId).trim() } : {}),
+          ...(parsed.objectLiteral !== undefined && parsed.objectLiteral !== null && String(parsed.objectLiteral).trim() ? { objectLiteral: String(parsed.objectLiteral).trim() } : {}),
+          ...(parsed.objectEntityType ? { objectEntityType: String(parsed.objectEntityType) } : {}),
+        };
+      };
+    }
+
+    const summary = await this.memory.reextractPendingEdges(extractFn as any, {
+      ...(opts?.namespace ? { namespace: opts.namespace } : {}),
+      ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+      // Never send restricted memory bodies to external LLM providers
+      skip: (item: any) => item?.sensitivity === 'restricted',
+    });
+    return {
+      ok: true,
+      approvedBy,
+      sourceMode: typeof opts?.extractFn === 'function' ? 'caller_extract_fn' : 'provider_llm_strict_json',
+      ...summary,
+    };
   }
 
   /** Shared AccountBinding metadata registry backed by runtime SQLite and CredentialVault (never stores plaintext secrets). */

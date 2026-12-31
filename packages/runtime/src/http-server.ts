@@ -1148,6 +1148,26 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
+      if (method === 'GET' && pathname === '/v1/memory/pending-edges') {
+        const namespace = url.searchParams.get('namespace');
+        const limRaw = url.searchParams.get('limit');
+        const items = (runtime.memory as any).listPendingEdges({
+          ...(namespace ? { namespace } : {}),
+          ...(limRaw !== null && limRaw !== '' ? { limit: Number(limRaw) } : {}),
+        });
+        sendJson(res, 200, { ok: true, items });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/memory/pending-edges/reextract') {
+        const body = await readJsonBody(req);
+        const out = await runtime.reextractPendingMemoryEdges({
+          ...(body.namespace !== undefined ? { namespace: String(body.namespace) } : {}),
+          ...(body.limit !== undefined ? { limit: Number(body.limit) } : {}),
+          ...(body.approvedBy !== undefined ? { approvedBy: String(body.approvedBy) } : {}),
+        });
+        sendJson(res, 200, out);
+        return;
+      }
       if (method === 'GET' && pathname === '/v1/observability/otlp') {
         sendJson(res, 200, { ok: true, ...runtime.getOtlpTraceExporterStatus() });
         return;
