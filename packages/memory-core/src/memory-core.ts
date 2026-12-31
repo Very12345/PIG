@@ -2314,6 +2314,15 @@ export class MemoryCore {
                 state.item.status = 'tombstoned';
               }
             }
+          } else if (op.opType === 'edge_backfill') {
+            const bfEdge = this.sanitizeRemoteEdge(p.edge, mid);
+            if (!bfEdge || !state || state.item.status === 'tombstoned') continue;
+            if (tombstoneActive && !descendsFromTomb(op)) continue;
+            state.edge = bfEdge;
+            if (compareHlc(op.hlc, state.item.hlc) > 0) state.item.hlc = op.hlc;
+            const bfNs = state.item.scopeNamespace || state.item.namespace || 'personal';
+            this.upsertEntityIfMissing(bfEdge.subjectEntityId, 'Entity', bfEdge.subjectEntityId, bfNs);
+            if (bfEdge.objectEntityId) this.upsertEntityIfMissing(bfEdge.objectEntityId, 'Entity', bfEdge.objectEntityId, bfNs);
           } else if (op.opType === 'edit' || op.opType === 'update') {
             if (!state) continue;
             if (tombstoneActive && !descendsFromTomb(op)) continue;
