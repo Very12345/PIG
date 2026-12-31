@@ -225,6 +225,58 @@ function writePythonSandboxRunner(sandboxDir: string, policy: 'deny' | 'allowlis
   return filePath;
 }
 
+/** Pure POSIX rlimit launcher used when resourceLimits is set without networkPolicy monkey-patching. */
+export function pythonRlimitRunnerSource(): string {
+  return [
+    '# PIG sandbox POSIX rlimit launcher (no network guard mutation)',
+    'import os, sys, json, tokenize, types',
+    'def _pig_apply_rlimits():',
+    '    raw = os.environ.pop("PIG_PY_SANDBOX_RLIMITS", "")',
+    '    if not raw: return',
+    '    try: import resource',
+    '    except ImportError:',
+    '        sys.stderr.write("PIG_RESOURCE_LIMIT_UNSUPPORTED: python resource module unavailable")',
+    '        raise SystemExit(86)',
+    '    spec = json.loads(raw)',
+    '    for key, name in (("maxOpenFiles", "RLIMIT_NOFILE"), ("maxCpuSeconds", "RLIMIT_CPU"), ("maxFileSizeBytes", "RLIMIT_FSIZE"), ("maxMemoryBytes", "RLIMIT_AS")):',
+    '        val = spec.get(key)',
+    '        if val is None: continue',
+    '        res = getattr(resource, name, None)',
+    '        if res is None:',
+    '            sys.stderr.write("PIG_RESOURCE_LIMIT_UNSUPPORTED: " + name + " unsupported")',
+    '            raise SystemExit(86)',
+    '        resource.setrlimit(res, (int(val), int(val)))',
+    'def _pig_main():',
+    '    _pig_apply_rlimits()',
+    '    if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(line_buffering=True)',
+    '    if hasattr(sys.stderr, "reconfigure"): sys.stderr.reconfigure(line_buffering=True)',
+    '    if len(sys.argv) < 2: raise SystemExit("pig-rlimit-runner: missing script path")',
+    '    target = sys.argv[1]',
+    '    sys.argv = sys.argv[1:]',
+    '    sys.path[0] = os.path.dirname(os.path.abspath(target))',
+    '    main = types.ModuleType("__main__")',
+    '    main.__file__ = target',
+    '    sys.modules["__main__"] = main',
+    '    try:',
+    '        with tokenize.open(target) as fh: source = fh.read()',
+    '        exec(compile(source, target, "exec", dont_inherit=True), main.__dict__)',
+    '    except SystemExit: raise',
+    '    except BaseException as exc:',
+    '        tb = exc.__traceback__',
+    '        tb = tb.tb_next if tb is not None else None',
+    '        sys.excepthook(type(exc), exc.with_traceback(tb), tb)',
+    '        raise SystemExit(1)',
+    '_pig_main()',
+    '',
+  ].join('\n');
+}
+
+function writePythonRlimitRunner(sandboxDir: string): string {
+  const filePath = path.join(sandboxDir, 'pig-rlimit-runner.py');
+  fs.writeFileSync(filePath, pythonRlimitRunnerSource(), 'utf8');
+  return filePath;
+}
+
 const ENV_WHITELIST_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'LANG', 'USERPROFILE'] as const;
 
 function readHostEnvCaseInsensitive(key: string): string | undefined {
@@ -523,8 +575,15 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         ...(networkPolicy !== 'unrestricted' && parsed.language === 'node' ? ['--require', writeNodeNetworkGuard(sandboxPath, networkPolicy, parsed.networkAllowlist ?? [])] : []),
       ];
       const nodeExecArgs = [...nodeFlags, scriptArg, ...extraArgs];
+      const pythonRunnerPath = parsed.language === 'python'
+        ? netPolicyActive
+          ? writePythonSandboxRunner(sandboxPath, networkPolicy as 'deny' | 'allowlist', parsed.networkAllowlist ?? [])
+          : parsed.resourceLimits !== undefined
+            ? writePythonRlimitRunner(sandboxPath)
+            : undefined
+        : undefined;
       const pythonExecArgs = [
-        ...(netPolicyActive && parsed.language === 'python' ? [writePythonSandboxRunner(sandboxPath, networkPolicy as 'deny' | 'allowlist', parsed.networkAllowlist ?? [])] : []),
+        ...(pythonRunnerPath ? [pythonRunnerPath] : []),
         scriptArg,
         ...extraArgs,
       ];

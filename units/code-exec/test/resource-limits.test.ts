@@ -85,6 +85,15 @@ describe('F-54 code-exec Python resourceLimits (POSIX rlimits before user code, 
     expect(parsed.fsize).toEqual([1_048_576, 1_048_576]);
     expect(parsed.as).toEqual([256 * 1024 * 1024, 256 * 1024 * 1024]);
     expect(parsed.nofile).toEqual([256, 256]);
+
+    // Combined mode: networkPolicy guard runner + resourceLimits must BOTH apply
+    const combined: any = await unit.run({
+      language: 'python', code: 'import resource; print("CPU_RL=" + str(resource.getrlimit(resource.RLIMIT_CPU)[0]))',
+      networkPolicy: 'deny',
+      resourceLimits: { maxCpuSeconds: 31 },
+    });
+    expect(combined.ok, combined.stderr).toBe(true);
+    expect(combined.stdout).toContain('CPU_RL=31');
   }, 60_000);
 
   it('POSIX rlimits physically enforce memory ceiling (MemoryError), CPU ceiling (kernel kill, not wall timeout) and file size cap', async () => {
