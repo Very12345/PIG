@@ -1717,6 +1717,18 @@ export class CalcCore {
       .run(taskId, attemptId, nodeId, fencingToken, event, detail ? JSON.stringify(detail) : null, new Date().toISOString());
   }
 
+  /** Read-only filtered list of Calc task records (public query helper; never mutates ownership or attempts). */
+  listTasks(filter?: { nodeId?: string; limit?: number }): CalcTaskRecord[] {
+    const limit = Math.min(500, Math.max(1, Math.floor(filter?.limit ?? 100)));
+    let rows: Array<Record<string, any>>;
+    if (filter?.nodeId) {
+      rows = this.db.raw.prepare('SELECT * FROM calc_tasks WHERE node_id = ? ORDER BY updated_at DESC LIMIT ?').all(filter.nodeId, limit) as Array<Record<string, any>>;
+    } else {
+      rows = this.db.raw.prepare('SELECT * FROM calc_tasks ORDER BY updated_at DESC LIMIT ?').all(limit) as Array<Record<string, any>>;
+    }
+    return rows.map((r) => this.mapTaskRow(r));
+  }
+
   getTask(taskId: string): CalcTaskRecord | null {
     const row = this.db.raw.prepare('SELECT * FROM calc_tasks WHERE task_id = ?').get(taskId) as Record<string, any> | undefined;
     return row ? this.mapTaskRow(row) : null;

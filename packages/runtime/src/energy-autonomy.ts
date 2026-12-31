@@ -1,5 +1,6 @@
 import { PigException } from '@pig/contract';
 import { isAcPowerSource } from '@pig/energy-core';
+import { EnergyOffloadCoordinator } from './energy-offload.js';
 
 export type EnergyLadderLevel = 0 | 1 | 2 | 3 | 4 | 5;
 
@@ -53,6 +54,16 @@ export class EnergyAutonomyController {
   private readonly migrateOffloadHook?: EnergyAutonomyOptions['migrateOffload'];
   private readonly loadShedHook?: EnergyAutonomyOptions['applyLoadShedding'];
   private unsubscribeSnapshot?: () => void;
+  private defaultOffload?: EnergyOffloadCoordinator;
+
+  getOffloadCoordinator(): EnergyOffloadCoordinator {
+    if (!this.defaultOffload) this.defaultOffload = new EnergyOffloadCoordinator(this.runtime);
+    return this.defaultOffload;
+  }
+
+  async waitForOffloads(): Promise<Record<string, unknown>> {
+    return this.getOffloadCoordinator().waitForIdle();
+  }
   private running = false;
 
   private level: EnergyLadderLevel = 0;
@@ -205,6 +216,10 @@ export class EnergyAutonomyController {
         } catch (e: any) {
           detail = { migratedCount: 0, error: String(e?.message || e).slice(0, 160) };
         }
+      } else {
+        // Default real backend: supervised CalcCore L2 checkpoint offload (non-blocking initiation; migratedCount counts completed now).
+        const rep = await this.getOffloadCoordinator().offloadForStep1();
+        detail = { ...rep, migratedCount: rep.completedNowCount, via: 'default_calc_checkpoint_offload' };
       }
       this.pushHistory({ level: n, kind, atMs, detail });
       return;
@@ -319,6 +334,7 @@ export class EnergyAutonomyController {
       maxConcurrentStepsCap: this.runtime.energy.getAutonomyMaxConcurrentSteps() ?? null,
       hardPauseActive: this.runtime.energy.getAutonomyHardPause(),
       deferReport: this.lastDeferReport,
+      offload: this.defaultOffload ? this.defaultOffload.getStats() : null,
       lastEval: this.lastEvalSummary,
       history: this.history.map((h) => ({ ...h })),
     };
