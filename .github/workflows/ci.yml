@@ -107,6 +107,15 @@ jobs:
           tests/plugin-platform-requirements-gate.test.ts
           tests/memory-pending-reextract-runtime.test.ts
           tests/memory-pending-acl-restricted.test.ts
+          tests/http-all-routes-live.test.ts
+          tests/protocol-adapters-http.test.ts
+          tests/p3-core-inspector-config.test.ts
+          tests/p4-mobile-auth.test.ts
+          tests/fix-w1-calc-offline.test.ts
+          tests/fix-w2-security-leftover.test.ts
+          adapters/ag-ui/test/ag-ui.test.ts
+          adapters/ag-ui/test/ag-ui-official-schema.test.ts
+          adapters/browser-tab-bridge/test/browser-tab-bridge.test.ts
           tests/deployment-policy-data-replicas.test.ts
           tests/display-peer-relay.test.ts
           tests/display-relay-outbox.test.ts
