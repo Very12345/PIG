@@ -2163,7 +2163,7 @@ export class PolicyEngine {
   applyRevocationGossip(
     records: unknown,
     opts?: { senderNodeId?: string; isIssuerTrusted?: (issuerPubKeyCanonicalPem: string) => boolean },
-  ): { accepted: number; duplicates: number; rejected: Array<{ recordId?: string; reason: string }> } {
+  ): { accepted: number; duplicates: number; rejected: Array<{ recordId?: string; reason: string }>; acceptedRecordIds: string[] } {
     if (!Array.isArray(records)) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'revocation gossip payload records must be an array', { retryable: false });
     }
@@ -2194,6 +2194,7 @@ export class PolicyEngine {
     let accepted = 0;
     let duplicates = 0;
     const rejected: Array<{ recordId?: string; reason: string }> = [];
+    const acceptedRecordIds: string[] = [];
     const newFingerprints: string[] = [];
     const now = Date.now();
     const senderNodeId = opts?.senderNodeId ? String(opts.senderNodeId).slice(0, 128) : 'local';
@@ -2250,6 +2251,7 @@ export class PolicyEngine {
         );
         if (Number(res.changes) > 0) {
           accepted++;
+          acceptedRecordIds.push(r.recordId);
           newFingerprints.push(r.subjectFingerprint);
         } else {
           duplicates++;
@@ -2270,7 +2272,7 @@ export class PolicyEngine {
       });
     }
 
-    return { accepted, duplicates, rejected };
+    return { accepted, duplicates, rejected, acceptedRecordIds };
   }
 
   /** Export persisted signed gossip records for anti-entropy sync and restart recovery. */

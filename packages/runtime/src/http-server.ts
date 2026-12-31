@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { PigException, toPigException } from '@pig/contract';
 import { makeFloatingRef, createSyncHttpHandler } from '@pig/data-core';
 import { verifySignedHeaders } from './node-transport-auth.js';
-import { isTrustedRevocationIssuer, revokeTokenAndGossipOnRuntime } from './revocation-gossip-sync.js';
+import { isTrustedRevocationIssuer, revokeTokenAndGossipOnRuntime, relayNewRevocationRecords } from './revocation-gossip-sync.js';
 import type { NodeRuntime } from './node-runtime.js';
 import { McpServerBridge } from '@pig/adapter-mcp';
 import { A2AJsonRpcAdapter, isA2aV1Method, a2aV1ErrorResponse, A2A_V1_ERROR_CODE } from '@pig/adapter-a2a';
@@ -955,11 +955,17 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
           return;
         }
         const body = await readJsonBody(req);
-        const senderNodeId = verifiedNodeId ?? 'loopback';
+        const senderNodeId = verifiedNodeId ?? (typeof body.senderNodeId === 'string' && body.senderNodeId.length <= 128 && body.senderNodeId ? body.senderNodeId : 'loopback');
         const out = runtime.policy.applyRevocationGossip(body.records ?? [], {
           senderNodeId,
           isIssuerTrusted: (pub: string) => isTrustedRevocationIssuer(runtime, pub),
         });
+        if (out.accepted > 0 && Array.isArray(body.records)) {
+          const acceptedSet = new Set(out.acceptedRecordIds || []);
+          const newRecs = (body.records as Array<{ recordId?: string }>).filter((r): r is { recordId: string } => Boolean(r && typeof r.recordId === 'string' && acceptedSet.has(r.recordId)));
+          const excludeIds = [senderNodeId, ...(typeof body.senderNodeId === 'string' ? [body.senderNodeId] : [])];
+          void relayNewRevocationRecords(runtime, newRecs as any, { excludePeerNodeIds: excludeIds }).catch(() => undefined);
+        }
         sendJson(res, 200, {
           ok: out.rejected.length === 0 || out.accepted > 0,
           ...out,

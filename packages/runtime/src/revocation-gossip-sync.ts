@@ -32,7 +32,7 @@ export function isTrustedRevocationIssuer(rt: any, canonicalPub: string): boolea
 }
 
 /**
- * Push issuer-signed revocation records to SAS-trusted peers over signed HTTP, and merge peer's
+ * Push issuer-signed revocation records to SAS-trusted peers over signed HTTP (or L2 h2:// / h2s:// RPC), and merge peer's
  * piggybacked revocation records back locally (bidirectional anti-entropy on each push).
  */
 export async function pushRevocationGossipToPeers(
@@ -45,14 +45,16 @@ export async function pushRevocationGossipToPeers(
   const peers = ((rt.remote?.getPeers?.() ?? []) as Array<{ nodeId: string; sasVerified?: boolean; endpoints?: string[] }>)
     .filter((p) => p && p.sasVerified && (!opts?.targetNodeIds || opts.targetNodeIds.includes(p.nodeId)));
 
-  const bodyStr = JSON.stringify({ records });
+  const bodyStr = JSON.stringify({ records, senderNodeId: rt?.nodeId });
   const delivered: RevocationPeerDelivery[] = [];
 
   for (const p of peers) {
     const resolved = rt.remote.resolveEndpoint?.(p.nodeId);
-    const candidates = [resolved, ...(p.endpoints ?? [])]
+    const l2Known = rt.peerL2Endpoints?.get?.(p.nodeId)?.endpoint;
+    const rawCandidates = [resolved, ...(p.endpoints ?? []), ...(l2Known ? [l2Known] : [])];
+    const candidates = rawCandidates
       .map((x) => String(x || '').replace(/\/+$/, ''))
-      .filter((x, idx, arr) => /^https?:\/\//i.test(x) && arr.indexOf(x) === idx);
+      .filter((x, idx, arr) => (/^https?:\/\//i.test(x) || /^h2s?:\/\//i.test(x)) && arr.indexOf(x) === idx);
     if (candidates.length === 0) {
       delivered.push({ nodeId: p.nodeId, endpoint: '', ok: false, error: 'no_http_endpoint' });
       continue;
@@ -61,6 +63,27 @@ export async function pushRevocationGossipToPeers(
     let deliveredOk = false;
     let lastOutcome: RevocationPeerDelivery | null = null;
     for (const endpoint of candidates) {
+      // L2 transport (h2:// or h2s://) routed via H2RpcClient with SAS signed headers and TLS pinning for h2s://
+      if (/^h2s?:\/\//i.test(endpoint)) {
+        try {
+          if (typeof rt.pushRevocationGossipOverL2 !== 'function') throw new Error('pushRevocationGossipOverL2 unavailable');
+          const l2Res = await rt.pushRevocationGossipOverL2(endpoint, p.nodeId, records);
+          lastOutcome = {
+            nodeId: p.nodeId,
+            endpoint,
+            ok: l2Res.ok === true,
+            peerAccepted: Number(l2Res.accepted ?? 0),
+            ...(l2Res.ok ? {} : { error: 'l2_gossip_not_ok' }),
+          };
+          if (lastOutcome.ok) {
+            deliveredOk = true;
+            break;
+          }
+        } catch (err) {
+          lastOutcome = { nodeId: p.nodeId, endpoint, ok: false, error: String((err as Error)?.message || err).slice(0, 200) };
+        }
+        continue;
+      }
       try {
         const headers = {
           'content-type': 'application/json',
@@ -140,4 +163,31 @@ export async function revokeTokenAndGossipOnRuntime(
     localRevoke: signed.localRevoke,
     delivered: pushRes.delivered,
   };
+}
+
+/**
+ * Relay newly inserted records (callers pass ONLY records freshly inserted by applyRevocationGossip,
+ * so each recordId is relayed at most once per node by construction of PRIMARY KEY idempotency -> loops terminate).
+ */
+export async function relayNewRevocationRecords(
+  rt: any,
+  candidateRecords: SignedRevocationRecord[],
+  opts?: { excludePeerNodeIds?: string[] },
+): Promise<{ forwarded: number; targets: string[] }> {
+  if (!Array.isArray(candidateRecords) || candidateRecords.length === 0) return { forwarded: 0, targets: [] };
+  const unique = new Map<string, SignedRevocationRecord>();
+  for (const r of candidateRecords) {
+    if (r?.recordId) unique.set(r.recordId, r);
+  }
+  const records = [...unique.values()];
+  if (records.length === 0) return { forwarded: 0, targets: [] };
+
+  const exclude = new Set<string>([String(rt?.nodeId || ''), ...(opts?.excludePeerNodeIds ?? [])]);
+  const allPeerIds = ((rt.remote?.getPeers?.() ?? []) as Array<{ nodeId: string; sasVerified?: boolean }>)
+    .filter((p) => p?.sasVerified && !exclude.has(p.nodeId))
+    .map((p) => p.nodeId);
+  if (allPeerIds.length === 0) return { forwarded: 0, targets: [] };
+
+  await pushRevocationGossipToPeers(rt, records, { targetNodeIds: allPeerIds });
+  return { forwarded: records.length, targets: allPeerIds };
 }

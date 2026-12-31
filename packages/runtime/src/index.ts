@@ -26,6 +26,8 @@ export * from './scenarios.js';
 export * from './audio-capture.js';
 export * from './matrix-acceptance.js';
 export * from './fault-injection-probes.js';
+export { McpExternalServerManager } from './mcp-external-manager.js';
+export type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 
 // Official Core / extension exports (2026-12-25 Core gap completion pass)
 export * from './chat-core.js';

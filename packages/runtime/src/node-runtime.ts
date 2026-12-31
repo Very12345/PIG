@@ -37,7 +37,9 @@ import { PackageManager } from './package-manager.js';
 import { ExternalAgentBridge } from './external-agent/bridge.js';
 import { TtsRegistry, createWindowsSapiTtsProvider, synthesizeViaProvider } from './tts.js';
 import type { TtsProvider, TtsSynthesisResult } from './tts.js';
-import { revokeTokenAndGossipOnRuntime } from './revocation-gossip-sync.js';
+import { revokeTokenAndGossipOnRuntime, isTrustedRevocationIssuer, relayNewRevocationRecords } from './revocation-gossip-sync.js';
+import { McpExternalServerManager } from './mcp-external-manager.js';
+import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 import { DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './external-agent/acp-stdio.js';
 import { deriveNodeTlsCertificate, verifyNodeCertMatchesIdentity } from './node-tls-identity.js';
 import type { NodeTlsCertificate } from './node-tls-identity.js';
@@ -1222,6 +1224,22 @@ export class NodeRuntime {
     return revokeTokenAndGossipOnRuntime(this, input);
   }
 
+  private mcpExternalManager?: McpExternalServerManager;
+
+  /** F-07: connect/disconnect external MCP servers into CapabilityRegistry so all calls pass CapabilityGateway/Policy. */
+  getMcpExternalManager(): McpExternalServerManager {
+    if (!this.mcpExternalManager) this.mcpExternalManager = new McpExternalServerManager(this);
+    return this.mcpExternalManager;
+  }
+
+  async connectExternalMcpServer(cfg: ExternalMcpServerConnectConfig): Promise<ExternalMcpConnectionInfo> {
+    return this.getMcpExternalManager().connectServer(cfg);
+  }
+
+  async disconnectExternalMcpServer(serverId: string): Promise<boolean> {
+    return this.getMcpExternalManager().disconnectServer(serverId);
+  }
+
   registerCapability(
     descriptor: Record<string, any> & { capabilityId: string },
     calcOpts?: { networkDependency?: string; modelReady?: boolean },
@@ -1901,6 +1919,21 @@ export class NodeRuntime {
             : payload?.caller;
           if (method === 'health') return { ok: true, nodeId: this.nodeId, l2: useTls ? 'http2-tls' : 'http2-h2c' };
           if (method === 'capabilities.list') return this.capabilities.list({ nodeId: this.nodeId });
+          if (method === 'revocations.gossip') {
+            if (!ctx?.authenticatedNodeId) {
+              throw new PigException('PIG_UNAUTHENTICATED', 'L2 revocation gossip requires SAS node signature', { retryable: false });
+            }
+            const out = this.policy.applyRevocationGossip(payload?.records ?? [], {
+              senderNodeId: ctx.authenticatedNodeId,
+              isIssuerTrusted: (pub: string) => isTrustedRevocationIssuer(this, pub),
+            });
+            if (out.accepted > 0 && Array.isArray(payload?.records)) {
+              const acceptedSet = new Set(out.acceptedRecordIds || []);
+              const newRecs = (payload.records as Array<{ recordId?: string }>).filter((r): r is { recordId: string } => Boolean(r && typeof r.recordId === 'string' && acceptedSet.has(r.recordId)));
+              void relayNewRevocationRecords(this, newRecs as any, { excludePeerNodeIds: [ctx.authenticatedNodeId] }).catch(() => undefined);
+            }
+            return { ok: out.rejected.length === 0 || out.accepted > 0, ...out, records: this.policy.exportRevocationGossip().slice(-2000) };
+          }
           if (method === 'capability.invoke') {
             const capId = String(payload?.capabilityId || '');
             return this.gateway.invoke(capId, payload?.input ?? {}, {
@@ -1988,6 +2021,37 @@ export class NodeRuntime {
     }
   }
 
+  /** Push signed revocation gossip records over L2 RPC (h2s:// TLS-pinned or h2://) and merge peer piggyback records back. */
+  async pushRevocationGossipOverL2(
+    l2Endpoint: string,
+    peerNodeId: string,
+    records: import('@pig/policy').SignedRevocationRecord[],
+  ): Promise<{ ok: boolean; accepted: number; peerMergedAccepted: number }> {
+    const origin = String(l2Endpoint).trim().replace(/\/+$/, '').replace(/^h2s:/i, 'https:').replace(/^h2:/i, 'http:');
+    const tlsOpts = origin.startsWith('https:') ? await this.resolvePinnedL2TlsOptions(origin, peerNodeId) : undefined;
+    const client = new H2RpcClient(origin, {
+      nodeId: this.nodeId,
+      timeoutMs: 10_000,
+      ...(tlsOpts ? { tls: tlsOpts } : {}),
+      getAuthHeaders: (method: string, path: string, bodyObj?: unknown) =>
+        signRequestHeaders(this.remote, new URL(`${origin}${path}`).pathname, bodyObj, { method }) as unknown as Record<string, string>,
+    });
+    try {
+      const res = await client.rpc<Record<string, any>>('revocations.gossip', { records }, { timeoutMs: 10_000 } as any);
+      let peerMergedAccepted = 0;
+      if (res && Array.isArray(res.records) && res.records.length > 0) {
+        const merged = this.policy.applyRevocationGossip(res.records, {
+          senderNodeId: peerNodeId,
+          isIssuerTrusted: (pub: string) => isTrustedRevocationIssuer(this, pub),
+        });
+        peerMergedAccepted = merged.accepted;
+      }
+      return { ok: res?.ok === true, accepted: Number(res?.accepted ?? 0), peerMergedAccepted };
+    } finally {
+      try { client.close(); } catch { /* ignore */ }
+    }
+  }
+
   /** Record an authenticated peer's L2 endpoint and mirror its advertised capabilities under that peer's nodeId. */
   registerPeerL2Endpoint(peerNodeId: string, l2Endpoint: string, remoteCaps?: Array<Record<string, any>>): void {
     if (!peerNodeId || peerNodeId === this.nodeId || !/^h2s?:\/\//i.test(String(l2Endpoint || ''))) return;
@@ -2028,6 +2092,9 @@ export class NodeRuntime {
   private async performStop(): Promise<void> {
     this.stoppedFlag = true;
     this.started = false;
+    if (this.mcpExternalManager) {
+      try { await this.mcpExternalManager.closeAll(); } catch { /* ignore */ }
+    }
     try { this.routine.stopTimer(); } catch { /* ignore */ }
     try { this.workflow.stopTriggerTimer?.(); } catch { /* ignore */ }
     try { (this.connectivity as any)?.stop?.(); } catch { /* ignore */ }

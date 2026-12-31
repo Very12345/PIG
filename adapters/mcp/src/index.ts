@@ -33,3 +33,4 @@ export type {
 } from './official-client.js';
 export { VaultOAuthStorage } from './oauth-vault-storage.js';
 export type { OAuthSecretVault } from './oauth-vault-storage.js';
+export type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
