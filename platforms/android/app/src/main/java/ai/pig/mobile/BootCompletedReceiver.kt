@@ -11,12 +11,15 @@ import kotlin.concurrent.thread
  * 默认目录与 scripts/termux/setup-termux.sh 及 PigKeepAliveService 统一：
  *   项目根 /data/data/com.termux/files/home/pig（$HOME/pig）
  *   数据目录 /data/data/com.termux/files/home/pig-data（$HOME/pig-data）
+ * 仅当用户在 MainActivity 连接菜单显式开启本地保活（pig_shell.keepalive_enabled = true，默认 false）时才拉起，
+ * 避免未授权在开机后台自动发送 Termux RUN_COMMAND。
  * 开机后台启动失败（如厂商 FGS 启动限制）时在 goAsync 预算内有限重试；进入服务后再由服务健康监控持续退避重试后端。
  */
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         val prefs = context.getSharedPreferences("pig_shell", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("keepalive_enabled", false)) return
         val dataDir = prefs.getString("termux_data_dir", TermuxCommandBridge.DEFAULT_DATA_DIR)
             ?: TermuxCommandBridge.DEFAULT_DATA_DIR
         val projectDir = prefs.getString("termux_project_dir", TermuxCommandBridge.DEFAULT_PROJECT_DIR)

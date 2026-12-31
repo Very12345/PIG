@@ -358,17 +358,17 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 以下功能**尚未实现或未达到计划书完整标准**，使用时请勿当成已完成能力：
 
-1. **ADR-0013 Tier-1 MV3 浏览器扩展选 tab 共享通道**：Tier-2 独立 Profile 宿主（`adapters/browser-profile`，`launchPersistentContext`、0700 目录权限、域名白名单逐跳重定向拦截、DOM 污点标记）已实现；但 Tier-1 “用户在日常浏览器通过扩展显式选 tab 绑定共享（tabId+origin+TTL+token、不导 Cookie）”尚未实现。场景 4（ChatGPT 网页版物理讨论）已支持 opt-in 传入浏览器宿主读取页面 DOM 作为不可信参考上下文（非 ChatGPT 域名或仅读上下文未自动发帖时如实标 `chatGptWebUsed: false` / `bridged_with_sandbox_fixture`），默认未接入浏览器宿主时仍明确降级；S06 实时双路采集目前也仅完成 `DualChannelCaptureSession` 状态机与 30s/低电逻辑，原生 WASAPI 双路采集设备后端尚未接入（真实双路未覆盖时场景 6 输入标 `sampleAudioFixture`/`simulated` 不冒充真实采集）。
+1. **ADR-0013 Tier-1 MV3 浏览器扩展选 tab 共享通道的联调与常驻接入**：Tier-2 独立 Profile 宿主（`adapters/browser-profile`，`launchPersistentContext`、0700 目录权限、域名白名单逐跳重定向拦截、DOM 污点标记）已实现；Tier-1 宿主协议包 `adapters/browser-tab-bridge`（`BrowserTabBridgeHost`，`tabId+origin+TTL+token` 绑定、不导 Cookie、回环绑定与本地令牌哈希校验）与 MV3 扩展源码包（`extension/`）也已实现（F-02a）。**剩余缺口**：① 尚未在真实 Chrome/Edge 扩展页人工加载该 MV3 包做真账号端到端联调（F-02b，含 service worker 驻留唤醒观察）；② `BrowserTabBridgeHost` 尚未作为常驻服务接入 `NodeRuntime` 配置与 HTTP 生命周期/配对路由，目前需调用方代码实例化后经 `input.tabBridge` 传给 S04。场景 4 已支持 opt-in 传入浏览器宿主读取页面 DOM 作为不可信参考上下文（非 ChatGPT 域名或仅读上下文未自动发帖时如实标 `chatGptWebUsed: false` / `bridged_with_sandbox_fixture`），默认未接入浏览器宿主时仍明确降级；S06 实时双路采集目前也仅完成 `DualChannelCaptureSession` 状态机与 30s/低电逻辑，原生 WASAPI 双路采集设备后端尚未接入（真实双路未覆盖时场景 6 输入标 `sampleAudioFixture`/`simulated` 不冒充真实采集）。
 2. **外部平台专用 Connector 与账号参数**：
    - 校内树洞、教务课表系统、PKUKnow、学校作业平台的专用登录与接口适配（对应 `U-01`~`U-04`）未预置真实站点参数，需用户填写地址/导出文件或使用通用接口；
    - 机械猪实体硬件 BLE/串口协议（`U-05`）未定义，当前 Pet 主要为软件桌宠与通用 `PetAdapter` 接口；
    - Android 微信 `NotificationListenerService` 原生通知监听桥尚未接通（场景 9 目前只能处理手动/接口送入的通知文本，不能直接读取手机微信通知栏）。
 3. **Android 原生壳深层集成**：
    - 当前 Kotlin 壳以 WebView + 悬浮窗 + 保活服务框架为主，尚未完成把完整 Node Runtime 内嵌进 APK 并在应用内直接拉起；
-   - Termux 跨 UID 外部监管与 Node 子进程直接拉起未达到 ADR-0010 的完整无缝自启形态（详见 `platforms/android/README.md`）；
+   - Termux 跨 UID 外部监管依赖 Android `specialUse` 前台服务 + Termux `RUN_COMMAND` 广播拉起，且本地保活/开机自启已改为用户在 `MainActivity` 连接菜单显式开启后才生效（`pig_shell.keepalive_enabled` 默认 `false`），跨 UID 直接拉起 Node 子进程未达到 ADR-0010 的同 UID 无缝自启形态（详见 `platforms/android/README.md`）；
    - NPU/GPU 硬件加速未做真机实测适配，不声明加速器可用。
 4. **WASM Tier-W 边界说明**：`sandboxTier: "W"` 且入口为有效 `.wasm` 二进制的 Connector 现已接入 `SubprocessTierWHost` 沙箱子进程执行链（白名单 Host Function ABI、内存页上限、Host 调用预算与超时强杀重启，不授予 Vault/直接 WASI 网络文件能力）；声明 Tier-W 但只有 JS 入口的包仍显式拒绝。尚未支持完整 WASI/Component Model（WIT）组件导入（如 guest 直接调用 WASI HTTP），宿主桥能力限于内置白名单 ABI。协议适配方面：MCP 已接入官方 `@modelcontextprotocol/sdk@1.32.3`（Streamable HTTP + OAuth 2.1 PKCE 客户端 + 官方 Server/Client，旧 JSON-RPC 兼容路径保留）；AG-UI 已对齐官方 `@ag-ui/core@1.0.7` 事件模型并通过官方 `EventSchema` 校验；A2A 已按官方 1.0 proto3 JSON 规范契约实现对齐（因 `@a2a-js/sdk@1.3.0` 依赖原生 `better-sqlite3` 未直接引入该包，已用官方 1.3.0 Client 实测互通），旧 v0.3 wire 作为兼容保留。
-5. **分布式协调深水区**：跨分区独立的 `Lease Authority` 服务实例未单独部署。DataCore 跨机 blob 已支持默认开启的流式分块 Range 下载写入 `.part` 断点续传与原子改名（旧对端回退 JSON base64），SSE 续流已在原 `attempt_id` 契约下支持 `lastSeq` 回放连续性；十万级对象下 256 桶增量清单优化仍属可选未做项。
+5. **分布式协调深水区**：跨分区独立的 `Lease Authority` 服务实例未单独部署。DataCore 跨机 blob 已支持默认开启的流式分块 Range 下载写入 `.part` 断点续传与原子改名（旧对端回退 JSON base64），SSE 续流已在原 `attempt_id` 契约下支持 `lastSeq` 回放连续性；256 桶增量清单差量同步已实现（F-04，opt-in `incrementalBuckets: true`，默认仍为全量清单拉取）。
 6. **Provider 商业账单与动态价格目录未接入**：本地 token 累计账本、UTC 日桶配额账本（`dailyTokenLimit` 耗尽自动故障转移）与**用户显式配置单价**的成本估算/按需 `optimizeCost` 排序及对应 HTTP 运维接口（`/v1/providers/quota-ledger`、`/v1/providers/quota-policy`）已实现（价格未配置时成本为 `null` 标 `unknown_price`，绝不伪造 $0）；各云厂商订阅套餐额度/账单接口拉取、实时动态单价与按总价多目标自动优化仍未接入。
 7. **HarmonyOS 真机验证与上架签名**：当前 HAP 仅未签名编译通过，未在真机或模拟器完成端到端运行验证，也未配置发布签名。
 8. **工程规范补充项**：ADR-0044 依赖边界已由双门禁强制执行：零依赖自研 `scripts/lint-imports.mjs`（5 条规则）与官方 ESLint `eslint.config.mjs`（`no-restricted-imports` 深路径与跨 Core 互导，接入 `pnpm lint:eslint`、CI 与 `verify-all.mjs`）；ESLint 其余代码风格规则未启用。Vault 的 macOS Keychain 与 Linux Secret Service（`/usr/bin/secret-tool`）保护模式均已实现（另有 Windows DPAPI、passphrase、file_key），其中 Linux `secret-tool` 真桌面会话端到端尚需在带桌面环境的 Linux 机器上现场复验。
@@ -380,16 +380,16 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 按优先级与依赖关系分三档推进（对应 `PLAN.md` 第十五部分 Phase 5~8 的剩余工作）：
 
 ### P0 — 安全闭环与隐私红线补强（优先）
-- 补齐 ADR-0013 Tier-1 MV3 浏览器扩展选 tab 宿主（独立 Profile 宿主 Tier-2 已实现）。
+- 将已实现的 ADR-0013 Tier-1 MV3 选 tab 桥宿主（`BrowserTabBridgeHost`）接入 `NodeRuntime` 常驻生命周期与本地配对/状态 HTTP 路由，并在真实 Chrome/Edge 人工加载 MV3 扩展完成端到端联调（F-02b）。
 - 接入 OS 级子进程资源与权限硬隔离（Windows Job Object 限额、低权限用户/AppContainer 或 Linux cgroup/seccomp 选项），把当前“进程隔离 + RPC 白名单”升级为 OS 强制边界。
-- 能力令牌跨跳单调衰减链与签发者签名的跨机撤销 gossip 已实现（T-14）；后续可做非 HTTP 通道（L2 `h2s://`）上的 gossip 多跳泛洪与更大规模对端压力测试。
-- 落地 ESLint `no-restricted-imports` 与 CI 静态依赖边界门禁，消除 ADR 审计中的 2 个已知启发式 WARN。
+- 能力令牌跨跳单调衰减链、跨机撤销 gossip（T-14）、L2 `h2s://` `revocations.gossip` 多跳防环中继（F-08）与持久化 Outbox 退避重试（F-16）均已实现；后续可做更大规模对端压力测试。
+- ESLint `no-restricted-imports` 与 CI/`verify-all.mjs` 静态依赖边界门禁已落地（F-15）；ADR 审计剩余 1 个 `ADR-0041` 平台 API 引用启发式 WARN，可在不硬编码设备限制的前提下细化审计规则消除。
 
 ### P1 — 场景真实闭环与多端原生能力
 - 提供 `U-01`~`U-04` 外部参数后实现树洞、课表、讲座、作业平台与真实邮箱 OAuth/IMAP 的专用 Connector 与端到端验收；明确 `U-06` 隐私偏好开关界面。
-- Android 原生补齐：在用户确认的 `MainActivity` 版本中接入前台保活服务自启、WebView 文件选择（`WebChromeClient.onShowFileChooser`）与麦克风运行时权限；实现 `NotificationListenerService` 通知监听桥与 Termux 受控拉起。
+- Android 原生剩余：WebView 文件选择、麦克风运行时权限、Termux 受控拉起与 `PigKeepAliveService` 在 `MainActivity` 的用户显式开关/开机自启均已接入（默认关闭，见 F-19）；仍需在真机上完成装机回归验证、实现 `NotificationListenerService` 通知监听桥，并评估完整 Node Runtime 内嵌 APK 方案。
 - HarmonyOS 在 DevEco 模拟器/真机完成签名安装、SAS 配对、聊天/语音/审批闭环测试。
-- 推进 WASAPI 双路原生采集后端接入 S06、ADR-0013 MV3 扩展选 tab 通道、真实桌面 Linux `secret-tool` 现场复验与 Vault-backed OAuth token 存储。
+- 推进原生 WASAPI 双路硬件采集后端（实现 `AudioCaptureSource` 且 `isRealDevice: true`）接入 S06（F-01，接口与 `DualChannelCaptureSession` 已就绪）、ADR-0013 MV3 扩展在真实浏览器人工加载联调（F-02b）与真实桌面 Linux `secret-tool` 现场复验（F-03b）。Vault-backed OAuth token 存储（F-03a/F-18）与 MV3 选 tab 桥代码（F-02a）已完成。
 
 ### P2 — 生态开放、能源精算与自我演进常态化
 - 建设 Tier-W WASM 能力沙箱（Host Function 白名单代理）后再开放不可信第三方插件市场；完善 `.pigpkg` SBOM 与社区 Registry 信任链。
@@ -403,12 +403,12 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 以下问题在当前代码库中**仍然存在**，请在部署和依赖相关功能前知悉：
 
-1. **场景 4 不能自动操作你已登录的 ChatGPT 网页版**：因 ADR-0013 完整浏览器宿主未建，未配置外部模型 Provider 时该场景只能给出替代性文本回答（状态已如实标 `substitute`/非 `full`，不再伪装成功）。
+1. **场景 4 仍不能自动发帖或代操作你已登录的 ChatGPT 网页版**：Tier-2 `BrowserProfileHost` 与 Tier-1 `BrowserTabBridgeHost` 代码均已实现，S04 也已支持 opt-in 通过 `input.browserReader` 或 `input.tabBridge`（配 `bindingId`/`localToken`）读取页面 DOM 文本作为不可信参考上下文喂给模型讨论；但仍不会自动登录 ChatGPT、向网页内自动发帖或代你点击操作，`chatGptWebUsed` 恒为 `false`。未传浏览器桥且未配置外部模型 Provider 时，该场景仍走 `provider_chat_substitute` 降级路径并如实标注非 `full`。
 2. **15 个场景中多数校园/社交/硬件场景仍是“桥接就绪 + 外部参数待填”**：没有真实树洞/教务/PKUKnow/作业平台账号与接口参数、没有 Android 通知监听原生桥时，对应场景返回 `mock_fixture` 或明确缺失项说明，不能算真实场景已验收。
-3. **Android 原生壳的剩余限制（部分已修代码、待真机验证）**：代码层已补齐 `WebChromeClient` 文件选择器与 `onPermissionRequest` 可信源麦克风授权、`RECORD_AUDIO`/`CAMERA` 权限声明、悬浮小猪前台服务化（`FloatingPetService`）与打开 App 自动拉起（手动关闭除外），且 Debug APK 可编译通过；但**尚未在真机上完成装机回归验证**，且管理 Termux Node 的 `PigKeepAliveService` 仍未在 `MainActivity` 中拉起、完整 Node Runtime 未内嵌进 APK。若 APK 内网页能力异常，手机自带浏览器直接访问 `http://<电脑IP>:17890/mobile/` 可作为备选。
+3. **Android 原生壳的剩余限制（部分已修代码、待真机验证）**：代码层已补齐 `WebChromeClient` 文件选择器与 `onPermissionRequest` 可信源麦克风授权、`RECORD_AUDIO`/`CAMERA` 权限声明、悬浮小猪前台服务化（`FloatingPetService`）与打开 App 自动拉起（手动关闭除外），且 Debug APK 可编译通过；管理 Termux Node 的 `PigKeepAliveService` 现已在 `MainActivity`「连接」菜单提供显式开关并在开启后随 App 启动自启（默认关闭，`BootCompletedReceiver` 仅在 `keepalive_enabled=true` 时于开机拉起）。但**上述保活/开机自启链路与整体壳行为尚未在本次改动后完成真机装机回归验证**，完整 Node Runtime 也未内嵌进 APK。若 APK 内网页能力异常，手机自带浏览器直接访问 `http://<电脑IP>:17890/mobile/` 可作为备选。
 4. **Workflow 步骤调度仍为串行 `await`**：状态机支持声明依赖关系，但同一层无依赖步骤尚未并发并行执行（吞吐受限）；Agent 子委派 `delegate` 也是父循环同步等待子 Agent 完成，尚无并行子 Agent 池。
 5. **沙箱隔离强度的边界**：Tier-P 插件与 Unit 子进程目前主要依赖“独立进程 + 干净环境变量 + 白名单 RPC 代理”，未默认施加 Windows 低完整性级别/AppContainer 或 Linux seccomp/namespace 强内核隔离；恶意原生代码若被直接编译进白名单原生模块仍拥有宿主用户权限。`node:vm` 已禁用。
-6. **跨机同步与大数据传输效率有限**：DataCore blob 通过 JSON base64 传输，大文件（数百 MB 视频/备份）跨机同步内存占用高、速度慢；`data-core` 256 桶全量清单在超大规模对象数下的增量同步效率仍可继续优化。
+6. **跨机同步与大数据传输的剩余效率边界**：DataCore blob 已默认使用流式分块 Range 下载写入 `.part` 断点续传与原子改名（仅对端过旧不支持 Range 时回退 JSON base64），256 桶增量清单差量同步也已实现（F-04，opt-in `incrementalBuckets: true`，默认关闭）。剩余不足是：大并发/超大规模跨机同步吞吐尚未做压测；默认未开启增量清单时全量 `listVersions` 枚举在十万级以上对象规模下仍有开销。
 7. **租约与状态一致性仍存在人工兜底环节**：外部邮件/消息等不支持幂等键的平台在网络闪断时可能已发出但客户端未收到确认——PIG 选择保守标 `uncertain` 并暂停，需要人工到发件箱核实后点“已发出/重试”（这是防重复发送的设计取舍，不是自动无感恢复）。跨机多分区同时写入非记忆类复杂结构仍依赖冲突人工裁决。
 8. **模型与离线体验限制**：
    - 普通外部云模型在默认 `owned_nodes_only` 策略下收不到会议录音转写、微信摘要和个人电子书原文；若你希望用云端大模型总结会议，必须显式调整 DataFlow/策略（存在隐私外发风险，需自行权衡）。纯离线且无局域网模型端点时，LLM 步骤只会挂起等待恢复。
@@ -416,7 +416,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 9. **能耗估算为近似值**：PC 与 Android 缺乏统一精确到进程的瞬时功率计，`PowerSnapshot` 的功率/剩余时间部分是趋势估算（已标 `estimated`），长时间高负载或电池老化下保守预留 `E_cons` 可能偏保守或需 EWMA 积累校准；系统休眠时 JS 定时器不可靠，唤醒后补跑依赖恢复扫描。
 10. **HarmonyOS 与桌面运行环境限制**：HarmonyOS HAP 未签名、未真机跑通；桌面 Python 宠物依赖 Windows 透明分层窗口与 Pillow/NumPy，在部分高 DPI 多显示器缩放或远程桌面会话下可能出现坐标偏移或帧率下降。
 11. **线上运行进程不会自动热加载新代码**：如果你是从旧版本升级或刚拉取代码，已在后台运行的 `node apps/cli/dist/cli.js start` 进程内存中仍是旧逻辑，**必须重启后端进程**才能加载新构建的 `dist`。
-12. **ADR 静态审计存在 2 个非阻断 WARN**：`scripts/audit-adr.mjs` 当前为 `0 FAIL / 6 PASS / 2 WARN`（命中前端打包文案中的敏感字样和日志变量名 `${f.key}` 的启发式误报），按诚实原则保留未硬凑全 PASS。
+12. **ADR 静态审计存在 1 个非阻断 WARN**：`scripts/audit-adr.mjs` 当前为 `0 FAIL / 7 PASS / 1 WARN`（`ADR-0041`“算力位置不写死”规则：非测试源码 platform/android/mobile 引用 88 处，其中启发式可疑“设备类型+拒绝”且关联垂类能力需复核 1 行），按诚实原则保留未硬凑全 PASS。
 
 ---
 

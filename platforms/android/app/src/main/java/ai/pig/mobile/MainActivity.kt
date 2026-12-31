@@ -38,6 +38,8 @@ class MainActivity : Activity() {
         const val KEY_RUNTIME_PORT = "runtime_port"
         const val KEY_BASE_URL = "base_url"
         const val KEY_OVERLAY_ENABLED = "overlay_pet_enabled"
+        const val SHELL_PREF_NAME = "pig_shell"
+        const val KEY_KEEPALIVE_ENABLED = "keepalive_enabled"
         const val DEFAULT_PORT = 17890
         const val DEFAULT_TAILSCALE_URL = "http://100.64.0.10:17890"
         const val REQ_FILE_CHOOSER = 4101
@@ -177,6 +179,7 @@ class MainActivity : Activity() {
         }
         requestStartupPermissions()
         ensureOverlayPetAutoStart()
+        ensureKeepAliveServiceAutoStart()
     }
 
     private fun requestStartupPermissions() {
@@ -198,6 +201,44 @@ class MainActivity : Activity() {
         val enabled = getSharedPreferences(PREF_NAME, MODE_PRIVATE).getBoolean(KEY_OVERLAY_ENABLED, true)
         if (!enabled || FloatingPetService.isRunning || !Settings.canDrawOverlays(this)) return
         startForegroundServiceCompat(Intent(this, FloatingPetService::class.java))
+    }
+
+    private fun shellPrefs() = getSharedPreferences(SHELL_PREF_NAME, MODE_PRIVATE)
+
+    private fun isKeepAliveEnabled(): Boolean =
+        shellPrefs().getBoolean(KEY_KEEPALIVE_ENABLED, false)
+
+    private fun startKeepAliveServiceNow(): Boolean {
+        val sp = shellPrefs()
+        val dataDir = sp.getString("termux_data_dir", TermuxCommandBridge.DEFAULT_DATA_DIR)
+            ?: TermuxCommandBridge.DEFAULT_DATA_DIR
+        val projectDir = sp.getString("termux_project_dir", TermuxCommandBridge.DEFAULT_PROJECT_DIR)
+            ?: TermuxCommandBridge.DEFAULT_PROJECT_DIR
+        return try {
+            PigKeepAliveService.start(this, dataDir = dataDir, autoStartTermux = true, projectDir = projectDir)
+            true
+        } catch (e: Exception) {
+            Toast.makeText(this, "保活服务启动失败：${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
+    private fun ensureKeepAliveServiceAutoStart() {
+        if (!isKeepAliveEnabled()) return
+        startKeepAliveServiceNow()
+    }
+
+    private fun toggleKeepAliveService() {
+        if (isKeepAliveEnabled()) {
+            shellPrefs().edit().putBoolean(KEY_KEEPALIVE_ENABLED, false).apply()
+            stopService(Intent(this, PigKeepAliveService::class.java))
+            Toast.makeText(this, "已关闭本地保活与 Termux 自动拉起", Toast.LENGTH_SHORT).show()
+        } else {
+            if (startKeepAliveServiceNow()) {
+                shellPrefs().edit().putBoolean(KEY_KEEPALIVE_ENABLED, true).apply()
+                Toast.makeText(this, "已开启本地保活：后台探测并按需拉起 Termux 后端（开机自启同步生效）", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun isTrustedWebOrigin(origin: String): Boolean {
@@ -256,7 +297,12 @@ class MainActivity : Activity() {
     }
 
     private fun showConnectionMenu() {
-        val items = arrayOf("自动重新连接电脑", "输入配对码连接电脑", "高级：手动指定地址")
+        val items = arrayOf(
+            "自动重新连接电脑",
+            "输入配对码连接电脑",
+            "高级：手动指定地址",
+            if (isKeepAliveEnabled()) "关闭本地保活与 Termux 自动拉起" else "开启本地保活与 Termux 自动拉起"
+        )
         AlertDialog.Builder(this)
             .setTitle("连接电脑小猪")
             .setItems(items) { _, which ->
@@ -264,6 +310,7 @@ class MainActivity : Activity() {
                     0 -> reconnectAuto()
                     1 -> webView.evaluateJavascript("if (window.__pigOpenPair) window.__pigOpenPair();", null)
                     2 -> showManualBaseDialog()
+                    3 -> toggleKeepAliveService()
                 }
             }
             .setNegativeButton("取消", null)
@@ -346,6 +393,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         ensureOverlayPetAutoStart()
+        ensureKeepAliveServiceAutoStart()
         overlayBtn?.text = if (FloatingPetService.isRunning) "关闭悬浮猪" else "悬浮小猪"
     }
 
