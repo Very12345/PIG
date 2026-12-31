@@ -1073,6 +1073,38 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, ...out, mode: e.getMode() });
         return;
       }
+      if (method === 'GET' && pathname === '/v1/display/documents') {
+        const id = url.searchParams.get('id');
+        if (id !== null) {
+          const doc = runtime.display.getDocument(id);
+          if (!doc) throw new PigException('PIG_NOT_FOUND', `Document '${id}' not found`, { retryable: false });
+          sendJson(res, 200, { ok: true, document: doc });
+        } else {
+          sendJson(res, 200, { ok: true, documents: runtime.display.listDocuments({ includeClosed: url.searchParams.get('includeClosed') === 'true' }) });
+        }
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/display/documents/open') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, document: runtime.display.pushDocument(body as any) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/display/documents/patch') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, document: runtime.display.patchDocument(String(body.documentId || ''), { baseRev: Number(body.baseRev), ops: body.ops }) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/display/documents/replace') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, document: runtime.display.replaceDocument(String(body.documentId || ''), { baseRev: Number(body.baseRev), content: String(body.content ?? '') }) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/display/documents/close') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { ok: true, document: runtime.display.closeDocument(String(body.documentId || ''), { ...(body.baseRev !== undefined ? { baseRev: Number(body.baseRev) } : {}) }) });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/v1/deployment-policy') {
         sendJson(res, 200, { ok: true, policy: runtime.getDeploymentPolicy() });
         return;

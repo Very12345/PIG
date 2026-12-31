@@ -1,4 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { applyDisplayDocumentOps, DisplayDocumentSchema, DisplayDocumentMimeSchema, MAX_DOCUMENT_CONTENT_CHARS } from './documents.js';
+import type { DisplayDocument, DisplayDocumentPatchOp, DisplayDocumentMime } from './documents.js';
+export type { DisplayDocument, DisplayDocumentPatchOp, DisplayDocumentMime } from './documents.js';
+export { DisplayDocumentSchema, DisplayDocumentPatchOpSchema, applyDisplayDocumentOps, MAX_DOCUMENT_CONTENT_CHARS } from './documents.js';
+import { randomUUID, createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { PigException } from '@pig/contract';
@@ -167,6 +171,25 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
   created_at INTEGER NOT NULL,
   target_screens_json TEXT NOT NULL DEFAULT '[]'
 );
+`,
+      },
+      {
+        version: 7101,
+        name: 'display_documents_table',
+        sql: `
+CREATE TABLE IF NOT EXISTS display_documents (
+  document_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  content TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  target_screens_json TEXT NOT NULL DEFAULT '[]',
+  source_node_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_display_documents_updated ON display_documents(updated_at DESC);
 `,
       },
     ]);
@@ -543,6 +566,159 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
       }
       return res;
     });
+  }
+
+  private mapDocumentRow(row: any): DisplayDocument {
+    const content = String(row.content);
+    return DisplayDocumentSchema.parse({
+      documentId: String(row.document_id),
+      title: String(row.title),
+      mimeType: row.mime_type,
+      content,
+      contentSha256: createHash('sha256').update(content, 'utf8').digest('hex'),
+      rev: Number(row.rev),
+      status: row.status,
+      targetScreens: JSON.parse(String(row.target_screens_json || '[]')),
+      ...(row.source_node_id !== null && row.source_node_id !== undefined ? { sourceNodeId: String(row.source_node_id) } : {}),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    });
+  }
+
+  private normalizeDocScreens(screens?: string[]): string[] {
+    if (screens === undefined) return [];
+    if (!Array.isArray(screens) || screens.length > 32 || screens.some((s) => typeof s !== 'string' || !s.trim() || s.length > 80)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'targetScreens must be up to 32 non-empty screen IDs (<=80 chars)', { retryable: false });
+    }
+    return [...new Set(screens.map((s) => s.trim()))];
+  }
+
+  pushDocument(input: {
+    documentId?: string;
+    title: string;
+    content?: string;
+    mimeType?: DisplayDocumentMime;
+    targetScreens?: string[];
+    sourceNodeId?: string;
+  }): DisplayDocument {
+    if (!input || typeof input.title !== 'string' || !input.title.trim() || input.title.length > 200) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'Document title must be 1..200 characters', { retryable: false });
+    }
+    const mime = DisplayDocumentMimeSchema.parse(input.mimeType ?? 'text/plain');
+    const content = String(input.content ?? '');
+    if (content.length > MAX_DOCUMENT_CONTENT_CHARS) {
+      throw new PigException('PIG_INVALID_ARGUMENT', `Document content exceeds ${MAX_DOCUMENT_CONTENT_CHARS} chars`, { retryable: false });
+    }
+    const documentId = input.documentId ?? `doc_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(documentId)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'documentId must match ^[A-Za-z][A-Za-z0-9_-]{0,79}$', { retryable: false });
+    }
+    const screens = this.normalizeDocScreens(input.targetScreens);
+    const existing = this.db.raw.prepare('SELECT document_id FROM display_documents WHERE document_id = ?').get(documentId);
+    if (existing) throw new PigException('PIG_CONFLICT', `Document '${documentId}' already exists (use patchDocument or replaceDocument)`, { retryable: false });
+
+    const now = new Date().toISOString();
+    this.db.raw.prepare(
+      'INSERT INTO display_documents (document_id, title, mime_type, content, rev, status, target_screens_json, source_node_id, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)',
+    ).run(documentId, input.title.trim(), mime, content, 'open', JSON.stringify(screens), input.sourceNodeId ? String(input.sourceNodeId) : null, now, now);
+    const doc = this.getDocument(documentId)!;
+    this.emitUiEvent('document.open', { document: doc }, { ...(screens.length ? { targetScreens: screens } : { broadcast: true }) });
+    return doc;
+  }
+
+  private emitDocumentEvent(type: string, doc: DisplayDocument, extra?: Record<string, unknown>): void {
+    const screens = doc.targetScreens;
+    this.emitUiEvent(type, {
+      documentId: doc.documentId,
+      rev: doc.rev,
+      status: doc.status,
+      contentSha256: doc.contentSha256,
+      ...(extra ?? {}),
+    }, { ...(screens.length ? { targetScreens: screens } : { broadcast: true }) });
+  }
+
+  patchDocument(documentId: string, input: { baseRev: number; ops: DisplayDocumentPatchOp[] }): DisplayDocument {
+    if (!input || !Number.isInteger(input.baseRev) || input.baseRev < 1) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'baseRev must be a positive integer', { retryable: false });
+    }
+    const docId = String(documentId || '');
+    const updatedId = this.db.tx(() => {
+      const row = this.db.raw.prepare('SELECT * FROM display_documents WHERE document_id = ?').get(docId) as any;
+      if (!row) throw new PigException('PIG_NOT_FOUND', `Document '${docId}' not found`, { retryable: false });
+      if (String(row.status) !== 'open') throw new PigException('PIG_PRECONDITION_FAILED', `Document '${docId}' is closed`, { retryable: false });
+      if (Number(row.rev) !== input.baseRev) {
+        throw new PigException('PIG_CONFLICT', `Document '${docId}' revision mismatch: expected baseRev ${input.baseRev}, current rev is ${row.rev}`, {
+          retryable: true,
+          details: { reason: 'document_rev_mismatch', documentId: docId, expectedRev: input.baseRev, currentRev: Number(row.rev) },
+        });
+      }
+      // Pure atomic apply on in-memory string; any op failure throws inside tx -> nothing persisted and no event emitted.
+      const nextContent = applyDisplayDocumentOps(String(row.content), input.ops, MAX_DOCUMENT_CONTENT_CHARS);
+      const now = new Date().toISOString();
+      const nextRev = Number(row.rev) + 1;
+      this.db.raw.prepare('UPDATE display_documents SET content = ?, rev = ?, updated_at = ? WHERE document_id = ?')
+        .run(nextContent, nextRev, now, docId);
+      return docId;
+    });
+    const doc = this.getDocument(updatedId)!;
+    this.emitDocumentEvent('document.patch', doc, { baseRev: input.baseRev, ops: input.ops });
+    return doc;
+  }
+
+  replaceDocument(documentId: string, input: { baseRev: number; content: string }): DisplayDocument {
+    const docId = String(documentId || '');
+    const nextContent = String(input?.content ?? '');
+    if (nextContent.length > MAX_DOCUMENT_CONTENT_CHARS) {
+      throw new PigException('PIG_INVALID_ARGUMENT', `Document content exceeds ${MAX_DOCUMENT_CONTENT_CHARS} chars`, { retryable: false });
+    }
+    this.db.tx(() => {
+      const row = this.db.raw.prepare('SELECT * FROM display_documents WHERE document_id = ?').get(docId) as any;
+      if (!row) throw new PigException('PIG_NOT_FOUND', `Document '${docId}' not found`, { retryable: false });
+      if (String(row.status) !== 'open') throw new PigException('PIG_PRECONDITION_FAILED', `Document '${docId}' is closed`, { retryable: false });
+      if (!Number.isInteger(input.baseRev) || Number(row.rev) !== input.baseRev) {
+        throw new PigException('PIG_CONFLICT', `Document '${docId}' revision mismatch for replace`, {
+          retryable: true,
+          details: { reason: 'document_rev_mismatch', documentId: docId, expectedRev: input.baseRev, currentRev: Number(row.rev) },
+        });
+      }
+      const now = new Date().toISOString();
+      this.db.raw.prepare('UPDATE display_documents SET content = ?, rev = ?, updated_at = ? WHERE document_id = ?')
+        .run(nextContent, Number(row.rev) + 1, now, docId);
+    });
+    const doc = this.getDocument(docId)!;
+    this.emitDocumentEvent('document.replace', doc, { baseRev: input.baseRev, content: doc.content });
+    return doc;
+  }
+
+  closeDocument(documentId: string, input?: { baseRev?: number }): DisplayDocument {
+    const docId = String(documentId || '');
+    this.db.tx(() => {
+      const row = this.db.raw.prepare('SELECT * FROM display_documents WHERE document_id = ?').get(docId) as any;
+      if (!row) throw new PigException('PIG_NOT_FOUND', `Document '${docId}' not found`, { retryable: false });
+      if (input?.baseRev !== undefined && Number(row.rev) !== input.baseRev) {
+        throw new PigException('PIG_CONFLICT', `Document '${docId}' revision mismatch for close`, { retryable: true, details: { currentRev: Number(row.rev) } });
+      }
+      const now = new Date().toISOString();
+      this.db.raw.prepare("UPDATE display_documents SET status = 'closed', rev = ?, updated_at = ? WHERE document_id = ?")
+        .run(Number(row.rev) + 1, now, docId);
+    });
+    const doc = this.getDocument(docId)!;
+    this.emitDocumentEvent('document.close', doc);
+    return doc;
+  }
+
+  getDocument(documentId: string): DisplayDocument | null {
+    const row = this.db.raw.prepare('SELECT * FROM display_documents WHERE document_id = ?').get(String(documentId)) as any;
+    return row ? this.mapDocumentRow(row) : null;
+  }
+
+  listDocuments(opts?: { includeClosed?: boolean; limit?: number }): DisplayDocument[] {
+    const limit = Math.min(200, Math.max(1, Math.floor(opts?.limit ?? 50)));
+    const includeClosed = opts?.includeClosed === true;
+    const rows = (includeClosed
+      ? this.db.raw.prepare('SELECT * FROM display_documents ORDER BY updated_at DESC LIMIT ?').all(limit)
+      : this.db.raw.prepare("SELECT * FROM display_documents WHERE status = 'open' ORDER BY updated_at DESC LIMIT ?").all(limit)) as any[];
+    return rows.map((r) => this.mapDocumentRow(r));
   }
 
   registerPetAdapter(adapter: PetAdapter): void {
