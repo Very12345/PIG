@@ -2184,6 +2184,7 @@ export class NodeRuntime {
     // DataCore owns manifest.db and search index DB handles — must close before directory removal.
     callOn(this.scenarioBridge, 'close');
     callOn(this.data, 'close');
+    callOn(this.energy, 'stopModeScheduleLoop');
 
     // Finally close shared SQLite handles (Windows file lock release).
     try { this.memoryDb.close(); } catch { /* ignore */ }

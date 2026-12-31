@@ -18,4 +18,12 @@ export type {
   EnergyConstraintOptions,
   ReserveEnergyInput,
   DischargeRecalibrateInfo,
+  EnergyModeScheduleApplyResult,
 } from './energy-core.js';
+export {
+  parseModeScheduleRule,
+  parseModeScheduleRules,
+  ruleMatchesScheduleWindow,
+  evaluateModeSchedules,
+} from './mode-schedules.js';
+export type { EnergyModeScheduleRule } from './mode-schedules.js';

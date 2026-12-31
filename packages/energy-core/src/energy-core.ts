@@ -11,6 +11,16 @@ import {
   type EnergyMode,
   type PowerSnapshot,
 } from './snapshot.js';
+import { evaluateModeSchedules, parseModeScheduleRules, type EnergyModeScheduleRule } from './mode-schedules.js';
+
+export interface EnergyModeScheduleApplyResult {
+  changed: boolean;
+  fromMode: EnergyMode;
+  toMode: EnergyMode;
+  matchedRuleId: string | null;
+  reason: string;
+  manualHoldUntilMs?: number | null;
+}
 
 export type ComputeClass = 'light' | 'cpu_heavy' | 'gpu_req' | 'npu_opt';
 
@@ -265,6 +275,9 @@ export class EnergyCore {
     this.onRecalibrate = opts.onRecalibrate;
     this.defaultComputeClass = opts.defaultComputeClass;
     this.db.migrate(MIGRATIONS);
+    try {
+      if (this.getModeSchedules().length > 0) this.startModeScheduleLoop();
+    } catch { /* schedule meta read failure never blocks EnergyCore init */ }
   }
 
   /** Incremental runtime tuning; defaults preserve historical values (0.2 / 60Wh). */
@@ -289,6 +302,7 @@ export class EnergyCore {
   }
 
   close(): void {
+    this.stopModeScheduleLoop();
     if (this.ownsDb) this.db.close();
   }
 
@@ -1093,7 +1107,7 @@ export class EnergyCore {
     return 'Balanced';
   }
 
-  setMode(mode: EnergyMode): void {
+  setMode(mode: EnergyMode, opts?: { source?: 'manual' | 'schedule'; atMs?: number }): void {
     const parsed = EnergyModeSchema.safeParse(mode);
     if (!parsed.success) {
       throw new PigException('PIG_INVALID_ARGUMENT', `Unsupported energy mode: ${String(mode)}`, {
@@ -1104,6 +1118,169 @@ export class EnergyCore {
         'INSERT INTO energy_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
       )
       .run('mode', parsed.data);
+    if (opts?.source !== 'schedule') {
+      const atMs = typeof opts?.atMs === 'number' && Number.isFinite(opts.atMs) ? opts.atMs : Date.now();
+      this.writeEnergyMeta('mode_manual_set_at_ms', String(atMs));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Schedule / power-source / scene-tag driven energy mode automation
+  // ---------------------------------------------------------------------------
+  private modeScheduleTimer?: NodeJS.Timeout;
+  private modeScheduleLoopIntervalMs = 60_000;
+
+  private writeEnergyMeta(key: string, value: string): void {
+    this.db.raw.prepare(
+      'INSERT INTO energy_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    ).run(key, value);
+  }
+
+  private readEnergyMeta(key: string): string | null {
+    const row = this.db.raw.prepare('SELECT value FROM energy_meta WHERE key = ?').get(key) as { value: string } | undefined;
+    return row ? String(row.value) : null;
+  }
+
+  getModeManualHoldMs(): number {
+    const raw = this.readEnergyMeta('mode_manual_hold_ms');
+    const n = raw !== null ? Number(raw) : NaN;
+    return Number.isFinite(n) && n >= 0 && n <= 86_400_000 ? n : 15 * 60_000;
+  }
+
+  setModeManualHoldMs(ms: number): void {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || ms > 86_400_000) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'modeManualHoldMs must be between 0 and 86400000 ms', { retryable: false });
+    }
+    this.writeEnergyMeta('mode_manual_hold_ms', String(Math.round(ms)));
+  }
+
+  getManualHoldUntilMs(): number | null {
+    const raw = this.readEnergyMeta('mode_manual_set_at_ms');
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n + this.getModeManualHoldMs() : null;
+  }
+
+  getLastScheduleRuleId(): string | null {
+    return this.readEnergyMeta('mode_last_schedule_rule_id');
+  }
+
+  getModeSchedules(): EnergyModeScheduleRule[] {
+    const raw = this.readEnergyMeta('mode_schedule_rules');
+    if (!raw) return [];
+    try {
+      return parseModeScheduleRules(JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  }
+
+  setModeSchedules(
+    rules: EnergyModeScheduleRule[],
+    opts?: { applyNow?: boolean; intervalMs?: number },
+  ): { schedules: EnergyModeScheduleRule[]; applied?: EnergyModeScheduleApplyResult } {
+    const normalized = parseModeScheduleRules(rules);
+    this.writeEnergyMeta('mode_schedule_rules', JSON.stringify(normalized));
+    if (normalized.length === 0) {
+      this.stopModeScheduleLoop();
+      return { schedules: normalized };
+    }
+    this.startModeScheduleLoop(opts?.intervalMs !== undefined ? { intervalMs: opts.intervalMs } : undefined);
+    if (opts?.applyNow !== false) {
+      return { schedules: normalized, applied: this.applyModeSchedule() };
+    }
+    return { schedules: normalized };
+  }
+
+  startModeScheduleLoop(opts?: { intervalMs?: number }): void {
+    if (opts?.intervalMs !== undefined) {
+      const ms = Number(opts.intervalMs);
+      if (!Number.isInteger(ms) || ms < 50 || ms > 3_600_000) {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'mode schedule intervalMs must be an integer in 50..3600000', { retryable: false });
+      }
+      this.modeScheduleLoopIntervalMs = ms;
+    }
+    if (this.modeScheduleTimer && opts?.intervalMs === undefined) return;
+    this.stopModeScheduleLoop();
+    const timer = setInterval(() => {
+      try { this.applyModeSchedule(); } catch { /* background schedule tick must never throw unhandled */ }
+    }, this.modeScheduleLoopIntervalMs);
+    timer.unref?.();
+    this.modeScheduleTimer = timer;
+  }
+
+  stopModeScheduleLoop(): void {
+    if (this.modeScheduleTimer) {
+      clearInterval(this.modeScheduleTimer);
+      this.modeScheduleTimer = undefined;
+    }
+  }
+
+  applyModeSchedule(opts?: {
+    atMs?: number | Date;
+    powerSource?: 'ac' | 'battery' | 'unknown';
+    sceneTag?: string;
+    ignoreManualHold?: boolean;
+  }): EnergyModeScheduleApplyResult {
+    const at = opts?.atMs instanceof Date
+      ? opts.atMs
+      : new Date(typeof opts?.atMs === 'number' ? opts.atMs : Date.now());
+    if (Number.isNaN(at.getTime())) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'applyModeSchedule atMs must be a valid time', { retryable: false });
+    }
+    if (opts?.powerSource !== undefined && !['ac', 'battery', 'unknown'].includes(opts.powerSource)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', "powerSource must be 'ac', 'battery' or 'unknown'", { retryable: false });
+    }
+    const rules = this.getModeSchedules();
+    const snap = this.getPowerSnapshotSync();
+    const resolvedPower = opts?.powerSource
+      ?? (isAcPowerSource(snap) ? 'ac' : (snap.powerSource === 'battery' ? 'battery' : 'unknown'));
+    const fromMode = this.getMode();
+
+    const evalRes = evaluateModeSchedules(rules, {
+      at,
+      powerSource: resolvedPower,
+      ...(opts?.sceneTag !== undefined ? { sceneTag: String(opts.sceneTag) } : {}),
+    });
+    if (!evalRes.rule) {
+      return { changed: false, fromMode, toMode: fromMode, matchedRuleId: null, reason: evalRes.reason };
+    }
+
+    if (opts?.ignoreManualHold !== true) {
+      const holdUntil = this.getManualHoldUntilMs();
+      const manualAtRaw = this.readEnergyMeta('mode_manual_set_at_ms');
+      const manualAt = manualAtRaw !== null ? Number(manualAtRaw) : NaN;
+      if (holdUntil !== null && Number.isFinite(manualAt)) {
+        const delta = at.getTime() - manualAt;
+        if (delta >= -60_000 && delta < this.getModeManualHoldMs()) {
+          return {
+            changed: false, fromMode, toMode: fromMode, matchedRuleId: evalRes.rule.id,
+            reason: 'manual_hold_active', manualHoldUntilMs: holdUntil,
+          };
+        }
+      }
+    }
+
+    const targetMode = evalRes.rule.mode;
+    const ac = isAcPowerSource(snap);
+    if (!ac && fromMode === 'Emergency Reserve' && snap.capacityLevel === 'critical' && targetMode !== 'Emergency Reserve') {
+      return { changed: false, fromMode, toMode: fromMode, matchedRuleId: evalRes.rule.id, reason: 'emergency_reserve_protect' };
+    }
+    if (
+      targetMode === 'Performance' && !ac &&
+      (snap.capacityLevel === 'critical' || snap.capacityLevel === 'low')
+    ) {
+      return { changed: false, fromMode, toMode: fromMode, matchedRuleId: evalRes.rule.id, reason: 'battery_protect' };
+    }
+
+    if (targetMode === fromMode) {
+      return { changed: false, fromMode, toMode: fromMode, matchedRuleId: evalRes.rule.id, reason: 'already_in_mode' };
+    }
+
+    this.setMode(targetMode, { source: 'schedule' });
+    this.writeEnergyMeta('mode_last_schedule_rule_id', evalRes.rule.id);
+    this.writeEnergyMeta('mode_last_schedule_at_ms', String(at.getTime()));
+    return { changed: true, fromMode, toMode: targetMode, matchedRuleId: evalRes.rule.id, reason: 'switched' };
   }
 
   observeDischargeRate(

@@ -393,7 +393,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 ### P2 — 生态开放、能源精算与自我演进常态化
 - 建设 Tier-W WASM 能力沙箱（Host Function 白名单代理）后再开放不可信第三方插件市场；完善 `.pigpkg` SBOM 与社区 Registry 信任链。
-- 接入系统原生电源事件推送（充电/拔电/休眠唤醒），完善运行期五步能源自治阶梯（迁移→倒计时提醒接电源→弹性降载→顺延→暂停）；支持按日程/场景自动切换能源模式。
+- 接入系统原生电源事件推送（充电/拔电/休眠唤醒），完善运行期五步能源自治阶梯（迁移→倒计时提醒接电源→弹性降载→顺延→暂停）。按日程（支持跨午夜时段与星期起始日锚定）/电源类型（AC/电池）/场景标签自动切换能源模式已实现（F-26/F-27：优先级仲裁、手动模式默认 15min hold 保护、低电禁切 Performance 与 Emergency Reserve 保护、规则持久化且重启后自动恢复 `unref` 定时循环、HTTP `admin` 管理接口 `/v1/energy/mode-schedules`）；规则窗口外不强行回退模式（保持当前模式不震荡）。
 - 接入 Provider 真实价格/配额目录与多目标成本优化；跨分区独立 Lease Authority 与在线实例高可用协调。
 - Evolution 在严格 shadow 与权限不变前提下扩展对 Workflow/Skill/Unit 提案的自动化测试与热更新覆盖。
 

@@ -967,6 +967,41 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         });
         return;
       }
+      if (method === 'GET' && pathname === '/v1/energy/mode-schedules') {
+        const e: any = runtime.energy;
+        sendJson(res, 200, {
+          ok: true,
+          schedules: e.getModeSchedules(),
+          mode: e.getMode(),
+          manualHoldMs: e.getModeManualHoldMs(),
+          manualHoldUntilMs: e.getManualHoldUntilMs(),
+          lastScheduleRuleId: e.getLastScheduleRuleId(),
+        });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/energy/mode-schedules') {
+        const body = await readJsonBody(req);
+        const e: any = runtime.energy;
+        if (!Array.isArray(body.schedules)) throw new PigException('PIG_INVALID_ARGUMENT', 'schedules array is required', { retryable: false });
+        const out = e.setModeSchedules(body.schedules, {
+          ...(body.applyNow !== undefined ? { applyNow: body.applyNow === true } : {}),
+          ...(body.intervalMs !== undefined ? { intervalMs: Number(body.intervalMs) } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...out, mode: e.getMode() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/energy/mode-schedules/apply') {
+        const body = await readJsonBody(req);
+        const e: any = runtime.energy;
+        const out = e.applyModeSchedule({
+          ...(body.atMs !== undefined ? { atMs: Number(body.atMs) } : {}),
+          ...(body.sceneTag !== undefined ? { sceneTag: String(body.sceneTag) } : {}),
+          ...(body.powerSource !== undefined ? { powerSource: String(body.powerSource) } : {}),
+          ...(body.ignoreManualHold === true ? { ignoreManualHold: true } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...out, mode: e.getMode() });
+        return;
+      }
       if (method === 'GET' && pathname === '/v1/policy/audit') {
         const rows = runtime.db.raw
           .prepare('SELECT * FROM audit_log ORDER BY seq ASC LIMIT 2000')
