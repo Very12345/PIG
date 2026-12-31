@@ -18,6 +18,7 @@ import { PolicyEngine } from '@pig/policy';
 import { CredentialVault } from '@pig/vault';
 import { EventBus, OtlpTraceExporter } from '@pig/events';
 import { relayDisplayDocumentToPeer } from './display-peer-relay.js';
+import { DisplayPeerRelayOutbox } from './display-relay-outbox.js';
 import type { DisplayPeerRelayOptions, DisplayDocumentRelayAction } from './display-peer-relay.js';
 import type { OtlpTraceExporterOptions } from '@pig/events';
 import { DataCore } from '@pig/data-core';
@@ -1263,6 +1264,7 @@ export class NodeRuntime {
   private otlpExporter?: OtlpTraceExporter;
   private otlpExporterDetach?: () => void;
   private lastOtlpStats?: ReturnType<OtlpTraceExporter['stats']>;
+  private displayPeerRelayOutbox?: DisplayPeerRelayOutbox;
 
   getBrowserTabBridgeManager(): BrowserTabBridgeManager {
     if (!this.browserTabBridgeManager) this.browserTabBridgeManager = new BrowserTabBridgeManager(this);
@@ -1356,6 +1358,18 @@ export class NodeRuntime {
   ) {
     return relayDisplayDocumentToPeer({ remote: this.remote, fetchFn: opts?.fetchFn }, peerBaseUrl, action, body, opts);
   }
+  /** Persistent SQLite outbox for explicit Display peer relay tasks (manual flush only, no background auto timer). */
+  getDisplayPeerRelayOutbox(): DisplayPeerRelayOutbox {
+    if (!this.displayPeerRelayOutbox) {
+      this.displayPeerRelayOutbox = new DisplayPeerRelayOutbox({
+        db: this.db,
+        send: (peerBaseUrl, action, body, opts) =>
+          this.relayDisplayDocumentToPeer(peerBaseUrl, action, body, { allowInsecureHttp: opts.allowInsecureHttp }),
+      });
+    }
+    return this.displayPeerRelayOutbox;
+  }
+
   getOtlpTraceExporterStatus(): { active: boolean; stats: ReturnType<OtlpTraceExporter['stats']> | null } {
     return {
       active: Boolean(this.otlpExporter && !this.otlpExporter.stats().closed),

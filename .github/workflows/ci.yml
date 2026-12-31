@@ -108,5 +108,6 @@ jobs:
           tests/memory-pending-reextract-runtime.test.ts
           tests/deployment-policy-data-replicas.test.ts
           tests/display-peer-relay.test.ts
+          tests/display-relay-outbox.test.ts
           tests/template-and-ipc-prototype-safety.test.ts
           tests/sanitizer-permit-proto-pollution.test.ts

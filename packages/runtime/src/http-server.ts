@@ -1083,6 +1083,35 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, ...out, mode: e.getMode() });
         return;
       }
+      if (method === 'GET' && pathname === '/v1/display/documents/relay-outbox') {
+        const status = url.searchParams.get('status');
+        const lim = url.searchParams.get('limit');
+        const items = runtime.getDisplayPeerRelayOutbox().list({
+          ...(status ? { status } : {}),
+          ...(lim ? { limit: Number(lim) } : {}),
+        });
+        sendJson(res, 200, { ok: true, items });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/display/documents/relay-enqueue') {
+        const body = await readJsonBody(req);
+        const rec = runtime.getDisplayPeerRelayOutbox().enqueue(String(body.peerBaseUrl ?? ''), String(body.action ?? ''), (body.body ?? {}) as Record<string, unknown>, {
+          ...(body.allowInsecureHttp !== undefined ? { allowInsecureHttp: body.allowInsecureHttp === true } : {}),
+          ...(body.maxAttempts !== undefined ? { maxAttempts: Number(body.maxAttempts) } : {}),
+          ...(body.backoffBaseMs !== undefined ? { backoffBaseMs: Number(body.backoffBaseMs) } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...rec });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/display/documents/relay-flush') {
+        const body = await readJsonBody(req);
+        const out = await runtime.getDisplayPeerRelayOutbox().flush({
+          ...(body.limit !== undefined ? { limit: Number(body.limit) } : {}),
+          ...(body.force !== undefined ? { force: body.force === true } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...out });
+        return;
+      }
       if (method === 'GET' && pathname === '/v1/display/documents') {
         const id = url.searchParams.get('id');
         if (id !== null) {

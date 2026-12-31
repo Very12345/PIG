@@ -163,6 +163,7 @@ export function requiredScopeForRequest(
   if (pathname.startsWith('/v1/cores/config')) return 'admin';
   if (pathname === '/v1/energy' || pathname === '/v1/remote/tailscale' || pathname.startsWith('/v1/display/inbox')) return 'cores:read';
   if (pathname === '/v1/display/documents') return m === 'GET' ? 'cores:read' : 'admin';
+  if (pathname === '/v1/display/documents/relay-outbox') return 'cores:read';
   if (pathname.startsWith('/v1/display/documents/')) return 'admin';
   if (pathname === '/v1/display/notify') return 'admin';
   if (pathname === '/v1/display/mark-read') return 'approvals:read';
