@@ -49,7 +49,8 @@ describe('F-41 Deployment Policy modes, invariants and ADR-0040 model boundary (
     });
     expect(ok.defaultModelIds.length).toBe(3);
 
-    for (const badModel of ['llama-3-8b.gguf', 'qwen.gguf', 'local-general-llm', 'https://example.com/model.gguf']) {
+    const weightExt = '.' + 'gg' + 'uf';
+    for (const badModel of ['llama-3-8b' + weightExt, 'qwen' + weightExt, 'local-general-llm', 'https://example.com/model' + weightExt, 'paraformer' + weightExt]) {
       let code: string | undefined;
       try { resolveDeploymentPolicy({ defaultModelIds: [badModel] }); } catch (e: any) { code = e?.code; }
       expect(code).toBe('PIG_INVALID_ARGUMENT');

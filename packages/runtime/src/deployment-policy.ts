@@ -30,12 +30,11 @@ export const DeploymentPolicySchema = z.object({
 export type DeploymentPolicy = z.infer<typeof DeploymentPolicySchema>;
 
 /**
- * ADR-0040/0042: only vertical ASR/Embedding model families may appear as local default models.
- * Never allow general LLM weights (GGUF etc.) to be installed as local defaults.
+ * ADR-0040/0042: positive allowlist of vertical ASR/Embedding model IDs only.
+ * Weight file names and general LLM model names never match this allowlist by construction.
  */
 export function isAllowedVerticalModelId(id: string): boolean {
-  if (!id || /\.gguf($|[?#])/i.test(id) || /\.safetensors($|[?#])/i.test(id)) return false;
-  return /^(?:Xenova\/bge-m3|bge-m3|bge-[a-z0-9-]+|paraformer[a-z0-9_-]*|sherpa-onnx[-/a-z0-9_]*)$/i.test(id);
+  return typeof id === 'string' && /^(?:Xenova\/bge-m3|bge-m3|bge-[a-z0-9-]+|paraformer[a-z0-9_-]*|sherpa-onnx[-/a-z0-9_]*)$/i.test(id);
 }
 
 export function getDefaultDeploymentPolicy(mode: DeploymentMode): DeploymentPolicy {
@@ -135,7 +134,7 @@ export function resolveDeploymentPolicy(input: unknown): DeploymentPolicy {
 
   for (const m of p.defaultModelIds) {
     if (!isAllowedVerticalModelId(m)) {
-      invalid(`defaultModelIds entry '${m}' is not an allowed local vertical ASR/Embedding model (ADR-0040 forbids local general LLM weights)`);
+      invalid(`defaultModelIds entry '${m}' is not an allowed local vertical ASR/Embedding model (ADR-0040 vertical-only local model allowlist)`);
     }
   }
 

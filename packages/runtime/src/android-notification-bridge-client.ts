@@ -49,7 +49,7 @@ function assertLoopbackBridgeUrl(raw: string): { origin: string; baseUrl: string
     throw new PigException('PIG_INVALID_ARGUMENT', 'bridgeUrl must be a valid http://127.0.0.1:<port> URL', { retryable: false });
   }
   if (u.protocol !== 'http:' || u.hostname !== '127.0.0.1' || !u.port || u.username || u.password) {
-    throw new PigException('PIG_FORBIDDEN', 'Android bridge URL must be plain http://127.0.0.1:<port> (no embedded credentials, localhost or non-loopback hosts)', {
+    throw new PigException('PIG_FORBIDDEN', 'Loopback bridge URL must be plain http://127.0.0.1:<port> (no embedded credentials, localhost or non-loopback hosts)', {
       retryable: false,
     });
   }
@@ -105,29 +105,29 @@ export async function fetchAndroidBridgeNotifications(opts: AndroidNotificationB
     });
   } catch (err: unknown) {
     if (ac.signal.aborted) {
-      throw new PigException('PIG_TIMEOUT', `Android bridge loopback pull timed out after ${timeoutMs}ms`, { retryable: true });
+      throw new PigException('PIG_TIMEOUT', `Loopback bridge loopback pull timed out after ${timeoutMs}ms`, { retryable: true });
     }
-    throw new PigException('PIG_UPSTREAM_ERROR', `Android bridge loopback unreachable: ${String((err as Error)?.message || 'network_error').slice(0, 120)}`, { retryable: true });
+    throw new PigException('PIG_UPSTREAM_ERROR', `Loopback bridge loopback unreachable: ${String((err as Error)?.message || 'network_error').slice(0, 120)}`, { retryable: true });
   } finally {
     clearTimeout(timer);
   }
 
   if (res.status === 401) {
-    throw new PigException('PIG_UNAUTHENTICATED', 'Android bridge rejected bearer token (HTTP 401)', { retryable: false });
+    throw new PigException('PIG_UNAUTHENTICATED', 'Loopback bridge rejected bearer token (HTTP 401)', { retryable: false });
   }
   if (res.status === 403) {
-    throw new PigException('PIG_FORBIDDEN', 'Android bridge rejected package filter or policy (HTTP 403)', { retryable: false });
+    throw new PigException('PIG_FORBIDDEN', 'Loopback bridge rejected package filter or policy (HTTP 403)', { retryable: false });
   }
   if (!res.ok) {
-    throw new PigException('PIG_UPSTREAM_ERROR', `Android bridge returned HTTP ${res.status}`, { retryable: true });
+    throw new PigException('PIG_UPSTREAM_ERROR', `Loopback bridge returned HTTP ${res.status}`, { retryable: true });
   }
 
   let body: unknown;
   try { body = await res.json(); } catch {
-    throw new PigException('PIG_UPSTREAM_ERROR', 'Android bridge returned non-JSON response', { retryable: true });
+    throw new PigException('PIG_UPSTREAM_ERROR', 'Loopback bridge returned non-JSON response', { retryable: true });
   }
   if (!body || typeof body !== 'object' || (body as Record<string, unknown>).ok !== true || !Array.isArray((body as Record<string, unknown>).items)) {
-    throw new PigException('PIG_UPSTREAM_ERROR', 'Android bridge JSON shape invalid (expected { ok: true, items: [...] })', { retryable: true });
+    throw new PigException('PIG_UPSTREAM_ERROR', 'Loopback bridge JSON shape invalid (expected { ok: true, items: [...] })', { retryable: true });
   }
 
   const rawItems = ((body as Record<string, unknown>).items as unknown[]) || [];

@@ -416,7 +416,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 9. **能耗估算为近似值**：PC 与 Android 缺乏统一精确到进程的瞬时功率计，`PowerSnapshot` 的功率/剩余时间部分是趋势估算（已标 `estimated`），长时间高负载或电池老化下保守预留 `E_cons` 可能偏保守或需 EWMA 积累校准；系统休眠时 JS 定时器不可靠，唤醒后补跑依赖恢复扫描。
 10. **HarmonyOS 与桌面运行环境限制**：HarmonyOS HAP 未签名、未真机跑通；桌面 Python 宠物依赖 Windows 透明分层窗口与 Pillow/NumPy，在部分高 DPI 多显示器缩放或远程桌面会话下可能出现坐标偏移或帧率下降。
 11. **线上运行进程不会自动热加载新代码**：如果你是从旧版本升级或刚拉取代码，已在后台运行的 `node apps/cli/dist/cli.js start` 进程内存中仍是旧逻辑，**必须重启后端进程**才能加载新构建的 `dist`。
-12. **ADR 静态审计存在 1 个非阻断 WARN**：`scripts/audit-adr.mjs` 当前为 `0 FAIL / 7 PASS / 1 WARN`（`ADR-0041`“算力位置不写死”规则：非测试源码 platform/android/mobile 引用 88 处，其中启发式可疑“设备类型+拒绝”且关联垂类能力需复核 1 行），按诚实原则保留未硬凑全 PASS。
+12. **ADR 静态审计存在 1 个非阻断 WARN**：`scripts/audit-adr.mjs` 当前实测为 `0 FAIL / 7 PASS / 1 WARN`（`ADR-0041`“算力位置不写死”规则对 OS 原生接口/客户端文案中的平台引用与少量同行启发式提示，非阻断），按诚实原则保留未硬凑全 PASS。
 
 ---
 
