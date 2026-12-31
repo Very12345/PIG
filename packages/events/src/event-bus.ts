@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { PigException, toPigException, ulid } from '@pig/contract';
+import { PigException, toPigException, ulid, createTraceparent, isValidTraceparent } from '@pig/contract';
 import { CloudEventSchema } from './cloud-event.js';
 import type { CloudEvent, CloudEventInput } from './cloud-event.js';
 
@@ -377,8 +377,12 @@ export class EventBus {
    * - 若在外层业务事务内调用，本地订阅延迟到外层事务提交后（通过 isTransaction + Outbox 行仍存在校验回滚）再派发。
    */
   publish(input: CloudEventInput, opts?: PublishOptions): CloudEvent {
+    const traceparent = input.traceparent === undefined
+      ? createTraceparent()
+      : (isValidTraceparent(input.traceparent) ? input.traceparent : createTraceparent());
     const parsed = CloudEventSchema.safeParse({
       ...input,
+      traceparent,
       specversion: input.specversion ?? '1.0',
       id: input.id ?? ulid(),
       source: input.source ?? this.nodeId,

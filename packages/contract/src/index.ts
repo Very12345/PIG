@@ -7,3 +7,4 @@ export * from './data.js';
 export * from './context.js';
 export * from './policy.js';
 export * from './ports.js';
+export * from './trace-context.js';

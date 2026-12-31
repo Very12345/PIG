@@ -117,7 +117,7 @@ PIG 不追求：万能单一 Agent；所有设备安装完整系统；所有设�
    - **MCP**：仅作工具/资源接口；PIG 暴露 MCP Server 默认对非回环关闭，开启须用户授权配置并强制节点签名或管理级令牌鉴权，绝不无认证裸露；目标完整支持 Streamable HTTP 与 OAuth 2.1 子集（已接入官方 `@modelcontextprotocol/sdk` 的 stdio 与 Streamable HTTP 客户端，支持 OAuth 2.1 PKCE 回环自动授权流、Vault 加密 token 持久化与 refresh_token 自动换票，见 T-06/F-03a/F-09/F-11/F-18）。
    - **A2A**：只用于边界对接外部独立 Agent，不作为 PIG 内部 Node 间 RPC；对外适配须保持 taskId/contextId 绑定一致与真实取消/恢复。
    - **AG-UI**：Display/UI 事件经 AG-UI Adapter 映射兼容前端，内部保留完整 PIG 事件与跨屏/审批语义（取消、失败、挂起不得误映射为运行完成）。
-   - **CloudEvents**：内部事件信封采用 CloudEvents 1.0 兼容字段（`id/source/specversion/type/subject/time/data` + `traceparent` 等扩展）。**OpenTelemetry**：内部传播 `traceparent`，外发 OTLP 默认关闭。
+   - **CloudEvents**：内部事件信封采用 CloudEvents 1.0 兼容字段（`id/source/specversion/type/subject/time/data` + `traceparent` 等扩展）。**OpenTelemetry / Trace Context**：内部已传播 W3C `traceparent`（F-44/F-45：`EventBus.publish` 未传时自动生成、合法值原样传播、非法值净化；`H2RpcClient` 出站请求携带合法 `traceparent` 头，`H2RpcServer` JSON 响应回传同源 traceId 的新子 span `traceparent` 头，签名计算在其之前不受影响）；OTLP 外发导出器未接入（零 OTLP 外发）。
 4. **跨机身份认证与防重放（ADR-0019）**：Node 长期 Ed25519 密钥对绑定 `nodeId`（私钥由 Vault/文件加密保护）；首次配对使用 **6 位 SAS 码**双端核对，**用户确认后才写入互信表**（防自动中间人）；HTTP/签名请求绑定 `method + pathname + bodyHash + ts + nonce + nodeId`，时间窗 ±120s，`nonce` 在 SQLite 持久防重放；验签通过后强制使用认证出的 `nodeId` 作为调用主体，不信任 body 中的 `caller`。
 5. **移动设备与细粒度授权**：局域网非回环访问 API 必须持有有效凭证（互信节点签名或配对签发的设备 `Bearer Token`）；设备 Token 只存 SHA-256 哈希、明文仅在配对确认成功时返回一次（SAS 必填，5 分钟有效期、错 5 次锁定、按 `pairingId` 隔离防锁死他人）。提供细粒度 scope（`chat/voice/memory:read/memory:write/approvals:*/scenarios:run/plugins:*/cores:read` 等），写接口与高副作用模式必须匹配更高 scope；HTTP 安全上禁止裸 `CORS *`、拒绝跨站 `Origin` 写请求与 `text/plain` 简单请求 CSRF。
 

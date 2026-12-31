@@ -1,6 +1,6 @@
 import { connect, constants } from 'node:http2';
 import type { ClientHttp2Session, ClientHttp2Stream } from 'node:http2';
-import { PigException, toPigException } from '@pig/contract';
+import { PigException, toPigException, createTraceparent, isValidTraceparent } from '@pig/contract';
 import { MAX_INLINE_BYTES, assertInlineSize, makeEnvelope, negotiateVersion } from './version.js';
 import type { VersionHandshakeLike } from './version.js';
 
@@ -46,6 +46,7 @@ export interface H2RpcClientOptions {
 }
 
 export interface RpcCallOptions {
+  traceparent?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
   /** 默认 true：包装为 PigEnvelope 发送；false 则直接发送 JSON body。 */
@@ -182,12 +183,14 @@ export class H2RpcClient {
   /**
    * 底层 HTTP/2 请求：支持超时与 AbortSignal（abort 立即关闭流并抛 PIG_CANCELLED）。
    */
+  public lastResponseTraceparent: string | null = null;
+
   request(
     method: string,
     path: string,
     body?: string,
-    optsOrTimeout?: number | { timeoutMs?: number; signal?: AbortSignal; headers?: Record<string, string> },
-  ): Promise<{ status: number; text: string }> {
+    optsOrTimeout?: number | { timeoutMs?: number; signal?: AbortSignal; headers?: Record<string, string>; traceparent?: string },
+  ): Promise<{ status: number; text: string; traceparent?: string }> {
     const opts =
       typeof optsOrTimeout === 'number' ? { timeoutMs: optsOrTimeout } : (optsOrTimeout ?? {});
     const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
@@ -231,6 +234,11 @@ export class H2RpcClient {
             accept: 'application/json',
             ...mergedHeaders,
           };
+          headers['traceparent'] = opts.traceparent && isValidTraceparent(opts.traceparent)
+            ? opts.traceparent
+            : (typeof headers.traceparent === 'string' && isValidTraceparent(headers.traceparent)
+              ? headers.traceparent
+              : createTraceparent());
           if (body !== undefined) {
             headers['content-type'] = headers['content-type'] ?? 'application/json';
             headers['content-length'] = Buffer.byteLength(body);
@@ -262,6 +270,8 @@ export class H2RpcClient {
           req.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
           req.on('response', (resHeaders) => {
             status = Number(resHeaders[constants.HTTP2_HEADER_STATUS] ?? 200);
+            const tp = resHeaders['traceparent'];
+            if (typeof tp === 'string' && tp) responseTraceparent = tp;
           });
           req.on('end', () => {
             finish(() => {
@@ -269,7 +279,8 @@ export class H2RpcClient {
                 reject(new PigException('PIG_UPSTREAM_ERROR', `HTTP/2 stream closed before response headers: ${method} ${path}`, { retryable: true }));
                 return;
               }
-              resolve({ status, text: Buffer.concat(chunks).toString('utf8') });
+              this.lastResponseTraceparent = responseTraceparent ?? null;
+              resolve({ status, text: Buffer.concat(chunks).toString('utf8'), ...(responseTraceparent ? { traceparent: responseTraceparent } : {}) });
             });
           });
           req.on('error', (err) => {
@@ -296,6 +307,7 @@ export class H2RpcClient {
 
       let settled = false;
       let status = 0;
+      let responseTraceparent: string | undefined;
       const chunks: Buffer[] = [];
       let timerRef: NodeJS.Timeout | undefined;
       let activeReq: ClientHttp2Stream | null = null;
@@ -507,7 +519,7 @@ export class H2RpcClient {
       'POST',
       `/v1/rpc/${encodeURIComponent(method)}`,
       bodyText,
-      { timeoutMs: opts?.timeoutMs, signal: opts?.signal, headers: extraHeaders },
+      { timeoutMs: opts?.timeoutMs, signal: opts?.signal, headers: extraHeaders, ...(opts?.traceparent ? { traceparent: opts.traceparent } : {}) },
     );
 
     let parsed: unknown;

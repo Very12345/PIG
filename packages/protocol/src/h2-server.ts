@@ -6,7 +6,7 @@ import type {
   Http2Session,
   IncomingHttpHeaders,
 } from 'node:http2';
-import { PigException, toPigException } from '@pig/contract';
+import { PigException, toPigException, childTraceparent } from '@pig/contract';
 import { MAX_INLINE_BYTES, assertInlineSize, makeEnvelope, negotiateVersion } from './version.js';
 import type { VersionHandshakeLike } from './version.js';
 
@@ -210,6 +210,7 @@ function pathMatchesExempt(exempt: string[] | undefined, pathname: string): bool
  *  - 非 loopback 默认强制 verifyRequest；handler 第三参同时含 envelope 字段与 { signal, authenticatedNodeId }。
  */
 export class H2RpcServer {
+  private readonly traceByResponse = new WeakMap<object, string>();
   readonly nodeId: string;
   readonly host: string;
   private readonly portOpt: number;
@@ -297,6 +298,8 @@ export class H2RpcServer {
 
     this.startPromise = new Promise((resolve, reject) => {
       const onReq = (req: Http2ServerRequest, res: Http2ServerResponse) => {
+        const rawTp = req.headers['traceparent'];
+        this.traceByResponse.set(res, childTraceparent(typeof rawTp === 'string' ? rawTp : undefined));
         void this.onRequest(req, res).catch((err) => {
           const pe = toPigException(err);
           if (!res.headersSent) {
@@ -643,7 +646,7 @@ export class H2RpcServer {
       }
       return;
     }
-    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', traceparent: this.traceByResponse.get(res as object) ?? childTraceparent(undefined) });
     res.end(JSON.stringify(body));
   }
 
