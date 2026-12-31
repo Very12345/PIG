@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { PigException, newId, toPigException } from '@pig/contract';
-import { SqliteDb } from '@pig/storage';
+import { SqliteDb, nextCronOccurrenceMs } from '@pig/storage';
 import { WORKFLOW_MIGRATIONS } from './migrations.js';
 import { interpolateInput, interpolateString, interpolateTemplate, topoSortSteps } from './template.js';
 import type { InterpolationScope } from './template.js';
@@ -214,50 +214,8 @@ function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, timeoutMs?: n
   });
 }
 
-function matchCronFieldSimple(field: string, value: number, min: number, max: number): boolean {
-  for (const partRaw of String(field || '*').split(',')) {
-    const part = partRaw.trim();
-    if (!part) continue;
-    if (part === '*') return true;
-    if (part.startsWith('*/')) {
-      const step = Number(part.slice(2));
-      if (step > 0 && (value - min) % step === 0) return true;
-      continue;
-    }
-    const m = part.match(/^(\d+)-(\d+)(?:\/(\d+))?$/);
-    if (m) {
-      const lo = Number(m[1]), hi = Number(m[2]), st = m[3] ? Number(m[3]) : 1;
-      if (value >= lo && value <= hi && (value - lo) % st === 0) return true;
-      continue;
-    }
-    if (/^\d+$/.test(part) && Number(part) === value) return true;
-  }
-  return false;
-}
-
 function nextCronMs(expr: string, fromMs: number): number {
-  const parts = String(expr || '').trim().split(/\s+/);
-  if (parts.length !== 5) throw new PigException('PIG_INVALID_ARGUMENT', `Invalid 5-field cron expression: ${expr}`);
-  const [fMin, fHour, fDom, fMon, fDow] = parts;
-  const cur = new Date(fromMs);
-  cur.setSeconds(0, 0);
-  let t = cur.getTime() + 60_000;
-  for (let i = 0; i < 60 * 24 * 366; i++) {
-    const d = new Date(t);
-    const dow = d.getDay();
-    const dowOk = fDow === '*' ? true : (matchCronFieldSimple(fDow, dow, 0, 6) || (dow === 0 && matchCronFieldSimple(fDow, 7, 0, 7)));
-    if (
-      matchCronFieldSimple(fMin, d.getMinutes(), 0, 59) &&
-      matchCronFieldSimple(fHour, d.getHours(), 0, 23) &&
-      (fDom === '*' ? true : matchCronFieldSimple(fDom, d.getDate(), 1, 31)) &&
-      matchCronFieldSimple(fMon, d.getMonth() + 1, 1, 12) &&
-      dowOk
-    ) {
-      return t;
-    }
-    t += 60_000;
-  }
-  throw new PigException('PIG_INVALID_ARGUMENT', `Cron expression has no occurrence within a year: ${expr}`);
+  return nextCronOccurrenceMs(expr, fromMs);
 }
 
 function getRawCode(err: any): string | undefined {
@@ -3686,8 +3644,12 @@ export class WorkflowEngine {
     else if (type === 'interval') nextRunAt = nowMs + intervalMs;
 
     const nowIso = new Date(nowMs).toISOString();
-    const prev = this.db.raw.prepare('SELECT next_run_at, created_at FROM wf_triggers WHERE trigger_id = ?').get(triggerId) as any;
-    if (prev && type !== 'event') nextRunAt = prev.next_run_at !== null ? Number(prev.next_run_at) : nextRunAt;
+    const prev = this.db.raw.prepare('SELECT next_run_at, created_at, type, schedule_json FROM wf_triggers WHERE trigger_id = ?').get(triggerId) as any;
+    if (prev && type !== 'event' && prev.type === type) {
+      const prevSched = safeJsonParse<Record<string, any>>(prev.schedule_json, {});
+      const sameCron = type !== 'cron' || String(prevSched.cron ?? prevSched.cronExpr ?? '') === String(cronExpr ?? '');
+      if (sameCron && prev.next_run_at !== null) nextRunAt = Number(prev.next_run_at);
+    }
 
     this.db.raw
       .prepare(
