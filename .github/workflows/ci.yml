@@ -103,3 +103,4 @@ jobs:
           tests/deployment-policy-units.test.ts
           tests/deployment-policy-compute-placement.test.ts
           tests/deployment-policy-local-probe.test.ts
+          tests/otlp-runtime-lifecycle.test.ts
