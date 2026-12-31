@@ -1388,6 +1388,24 @@ export class NodeRuntime {
       appliedOk: results.filter((r) => r.applied === true).length,
       appliedFailed: results.filter((r) => r.status === 'ensure_failed' || r.status === 'ensure_error').length,
     };
+    // Unit plan is reported explicitly and NEVER executed (no unit package auto-download, no fake applied=true).
+    const unitResults = plan.units.map((u) => ({
+      unitId: u.unitId,
+      plannedAction: u.plannedAction,
+      permittedByPolicy: u.permittedByPolicy,
+      status: u.plannedAction === 'already_present_noop' ? 'already_present_not_applied' : u.plannedAction,
+      applied: false,
+      enabled: false,
+      reason: u.reason,
+    }));
+    const unitSummary = {
+      total: unitResults.length,
+      alreadyPresent: plan.units.filter((u) => u.plannedAction === 'already_present_noop').length,
+      bundledConfigPlanned: plan.units.filter((u) => u.plannedAction === 'plan_local_bundled_unit_config').length,
+      externalInstallPlannedNotExecuted: plan.units.filter((u) => u.plannedAction === 'plan_external_unit_install').length,
+      skippedDeniedExternal: plan.units.filter((u) => u.plannedAction === 'skip_denied_by_policy').length,
+      applied: 0,
+    };
     return {
       ok: true,
       dryRun,
@@ -1395,6 +1413,9 @@ export class NodeRuntime {
       plan,
       results,
       summary,
+      unitResults,
+      unitSummary,
+      unitApplyNote: 'defaultUnitIds are reported in plan/unitResults only; applyDeploymentPolicy never downloads external unit packages or auto-starts unconfigured Unit hosts.',
     };
   }
 

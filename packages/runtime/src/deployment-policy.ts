@@ -169,17 +169,36 @@ export interface DeploymentPluginPlanItem {
   reason: string;
 }
 
+export const BUNDLED_UNIT_PACKAGE_IDS = [
+  '@pig/unit-code-exec',
+  '@pig/unit-ocr-contract',
+  '@pig/unit-power-pc',
+  '@pig/unit-embedding-bge',
+  '@pig/unit-asr-paraformer',
+] as const;
+
+export interface DeploymentUnitPlanItem {
+  unitId: string;
+  bundled: boolean;
+  /** null = caller did not probe local presence (never guessed true). */
+  present: boolean | null;
+  permittedByPolicy: boolean;
+  plannedAction: 'already_present_noop' | 'plan_local_bundled_unit_config' | 'plan_external_unit_install' | 'skip_denied_by_policy';
+  reason: string;
+}
+
 export interface DeploymentPlan {
   plugins: DeploymentPluginPlanItem[];
   modelPresence: Array<{ modelId: string; present: boolean | null }>;
+  units: DeploymentUnitPlanItem[];
   informationalCoreExclusions: string[];
   notes: string[];
 }
 
-/** Pure deterministic plan builder — never performs I/O or installs anything. */
+/** Pure deterministic plan builder — never performs I/O, downloads weights or installs unit packages. */
 export function planDeploymentActions(
   policy: DeploymentPolicy,
-  opts?: { candidatePluginIds?: string[]; presentModelIds?: string[] },
+  opts?: { candidatePluginIds?: string[]; presentModelIds?: string[]; presentUnitIds?: string[] },
 ): DeploymentPlan {
   const candidates = opts?.candidatePluginIds
     ? [...new Set(opts.candidatePluginIds.map(String))]
@@ -194,17 +213,35 @@ export function planDeploymentActions(
     };
   });
   const presentSet = opts?.presentModelIds ? new Set(opts.presentModelIds) : null;
+  const unitPresentSet = opts?.presentUnitIds ? new Set(opts.presentUnitIds) : null;
+  const units: DeploymentUnitPlanItem[] = [...new Set(policy.defaultUnitIds.map(String))].map((unitId) => {
+    const bundled = (BUNDLED_UNIT_PACKAGE_IDS as readonly string[]).includes(unitId);
+    const present = unitPresentSet ? unitPresentSet.has(unitId) : null;
+    if (present === true) {
+      return { unitId, bundled, present, permittedByPolicy: true, plannedAction: 'already_present_noop', reason: 'unit_already_present_locally_no_install_required' };
+    }
+    if (bundled) {
+      return { unitId, bundled, present, permittedByPolicy: true, plannedAction: 'plan_local_bundled_unit_config', reason: 'bundled_local_unit_needs_config_enablement_not_package_download' };
+    }
+    const perm = evaluateAutoInstallPermission(policy, unitId, { requiresNetwork: true });
+    if (!perm.allowed) {
+      return { unitId, bundled, present, permittedByPolicy: false, plannedAction: 'skip_denied_by_policy', reason: perm.reason };
+    }
+    return { unitId, bundled, present, permittedByPolicy: true, plannedAction: 'plan_external_unit_install', reason: perm.reason };
+  });
   return {
     plugins,
     modelPresence: policy.defaultModelIds.map((modelId) => ({
       modelId,
       present: presentSet ? presentSet.has(modelId) : null, // null = not probed/unknown, never guessed
     })),
+    units,
     informationalCoreExclusions: KNOWN_CORE_IDS.filter((c) => !policy.enabledCoreIds.includes(c)),
     notes: [
       'ensureEnabled only resolves bundled local plugins (requiresNetwork=false); network packages are never downloaded by this planner.',
       'defaultModelIds presence is reported only when measured; model weights are never auto-downloaded.',
       'informationalCoreExclusions is informational only: live Core instances are not stopped or started by this plan.',
+      'units plan is informational only: bundled unit config enablement is not auto-applied and external unit packages are never auto-downloaded by applyDeploymentPolicy.',
     ],
   };
 }

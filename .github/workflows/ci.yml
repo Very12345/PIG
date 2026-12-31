@@ -100,3 +100,4 @@ jobs:
           tests/browser-tab-bridge-autostart.test.ts
           tests/account-binding-runtime-http.test.ts
           tests/openapi-and-chat-archive.test.ts
+          tests/deployment-policy-units.test.ts
