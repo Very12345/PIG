@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PigException } from '@pig/contract';
+import { PigException, TASK_STATES } from '@pig/contract';
 
 /**
  * Official A2A protocol version 1.0 wire contract (ADR-0018: A2A 1.0.0).
@@ -112,11 +112,32 @@ export function normalizeA2aV1State(raw: unknown): { state: string; pigStatus?: 
   return { state: 'TASK_STATE_UNSPECIFIED' };
 }
 
+const PIG_STATE_SET = new Set<string>(TASK_STATES);
+
 export function a2aV1StateToPig(state: unknown, metadata?: Record<string, unknown>): string {
-  if (metadata && typeof metadata.pigStatus === 'string') return metadata.pigStatus;
-  if (typeof state !== 'string') return 'queued';
-  if (V1_STATE_TO_PIG[state]) return V1_STATE_TO_PIG[state];
-  return PIG_TO_V1_STATE[state.toLowerCase()] ? (V1_STATE_TO_PIG[PIG_TO_V1_STATE[state.toLowerCase()]] ?? 'queued') : 'queued';
+  let basePig = 'queued';
+  let wireState: string | undefined;
+  if (typeof state === 'string') {
+    if (V1_STATE_TO_PIG[state]) {
+      wireState = state;
+      basePig = V1_STATE_TO_PIG[state];
+    } else {
+      const mappedWire = PIG_TO_V1_STATE[state.trim().toLowerCase()];
+      if (mappedWire) {
+        wireState = mappedWire;
+        basePig = V1_STATE_TO_PIG[mappedWire] ?? 'queued';
+      }
+    }
+  }
+  // pigStatus hint is honored only when canonical (TASK_STATES) AND consistent with the wire A2A state,
+  // preventing garbage status injection or forging terminal states on top of TASK_STATE_WORKING.
+  if (metadata && Object.prototype.hasOwnProperty.call(metadata, 'pigStatus')) {
+    const cand = metadata.pigStatus;
+    if (typeof cand === 'string' && PIG_STATE_SET.has(cand) && wireState !== undefined && PIG_TO_V1_STATE[cand] === wireState) {
+      return cand;
+    }
+  }
+  return basePig;
 }
 
 export function a2aV1PartFromAny(p: unknown): Record<string, unknown> {
@@ -194,7 +215,11 @@ export function taskToA2aV1(task: Record<string, any>): Record<string, unknown> 
   const rawState = typeof rawStatus === 'string' ? rawStatus : rawStatus?.state;
   const statusMeta = rawStatus && typeof rawStatus === 'object' ? rawStatus.metadata : undefined;
   const mapped = normalizeA2aV1State(rawState ?? task?.state ?? 'queued');
-  const pigStatus = mapped.pigStatus ?? (statusMeta as Record<string, unknown> | undefined)?.pigStatus;
+  const statusMetaPig = statusMeta && typeof (statusMeta as Record<string, unknown>).pigStatus === 'string'
+    ? (statusMeta as Record<string, unknown>).pigStatus as string
+    : undefined;
+  const mappedPig = mapped.pigStatus && PIG_STATE_SET.has(mapped.pigStatus) ? mapped.pigStatus : undefined;
+  const pigStatus = (statusMetaPig && PIG_STATE_SET.has(statusMetaPig) ? statusMetaPig : undefined) ?? mappedPig;
   const statusTimestamp = (rawStatus && typeof rawStatus === 'object' && rawStatus.timestamp)
     || task?.updatedAt
     || task?.createdAt
@@ -219,7 +244,7 @@ export function taskToA2aV1(task: Record<string, any>): Record<string, unknown> 
     ...(task?.metadata && typeof task.metadata === 'object' ? task.metadata : {}),
     ...(statusMeta && typeof statusMeta === 'object' ? statusMeta : {}),
     ...(pigStatus ? { pigStatus } : {}),
-    ...(mapped.lossy ? { downgradeWarnings: ['paused_checkpoint mapped to TASK_STATE_WORKING with pigStatus metadata'] } : {}),
+    ...(mapped.lossy || pigStatus === 'paused_checkpoint' ? { downgradeWarnings: ['paused_checkpoint mapped to TASK_STATE_WORKING with pigStatus metadata'] } : {}),
   };
 
   const out: Record<string, unknown> = { id };
@@ -252,10 +277,12 @@ export function taskToA2aV1(task: Record<string, any>): Record<string, unknown> 
 export function a2aV1TaskToPig(task: Record<string, any>): Record<string, unknown> {
   const status = task?.status ?? {};
   const state = typeof status === 'string' ? status : status.state;
+  const taskMeta = task?.metadata && typeof task.metadata === 'object' ? task.metadata : {};
+  const statusMeta = status && typeof status === 'object' && status.metadata && typeof status.metadata === 'object' ? status.metadata : {};
   return {
     taskId: String(task?.id ?? task?.taskId ?? ''),
     ...(task?.contextId ? { sessionId: String(task.contextId), contextId: String(task.contextId) } : {}),
-    status: a2aV1StateToPig(state, status.metadata),
+    status: a2aV1StateToPig(state, { ...taskMeta, ...statusMeta }),
     ...(messageToA2aV1Text(status.message) ? { statusMessage: messageToA2aV1Text(status.message) } : {}),
     inputRefs: [],
     metadata: { ...(task?.metadata && typeof task.metadata === 'object' ? task.metadata : {}), a2aV1State: state },

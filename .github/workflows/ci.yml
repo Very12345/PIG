@@ -111,3 +111,7 @@ jobs:
           tests/display-relay-outbox.test.ts
           tests/template-and-ipc-prototype-safety.test.ts
           tests/sanitizer-permit-proto-pollution.test.ts
+          tests/a2a-v1-pause-metadata.test.ts
+          adapters/a2a/test/a2a-v1-official.test.ts
+          adapters/a2a/test/a2a.test.ts
+          tests/fix-w1-auth-security.test.ts

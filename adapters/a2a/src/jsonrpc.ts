@@ -6,6 +6,8 @@ import {
   a2aV1ErrorResponse,
   buildA2aV1AgentCard,
   taskToA2aV1,
+  a2aV1TaskToPig,
+  a2aV1StateToPig,
   A2A_V1_ERROR_CODE,
 } from './v1.js';
 
@@ -73,6 +75,15 @@ function extractTextFromMessage(message: unknown): string {
 function safeErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   return 'Internal error';
+}
+
+function pigStatusOverrideMetadata(status: unknown, metadata: unknown): Record<string, unknown> | undefined {
+  if (!metadata || typeof metadata !== 'object') return undefined;
+  const meta = metadata as Record<string, unknown>;
+  if (typeof meta.pigStatus !== 'string') return undefined;
+  const state = status && typeof status === 'object' ? (status as Record<string, unknown>).state : status;
+  const resolved = a2aV1StateToPig(state, meta);
+  return resolved !== a2aV1StateToPig(state) ? { pigStatus: resolved } : undefined;
 }
 
 export class A2AJsonRpcAdapter {
@@ -318,6 +329,7 @@ export class A2AJsonRpcAdapter {
             taskId,
             ...(contextId ? { contextId } : {}),
             status: t.status,
+            ...(pigStatusOverrideMetadata(t.status, t.metadata) ? { metadata: pigStatusOverrideMetadata(t.status, t.metadata) } : {}),
           },
         },
       };
@@ -338,6 +350,7 @@ export class A2AJsonRpcAdapter {
       yield { jsonrpc: '2.0', id, result: { task: first } };
       const terminal = new Set(['TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED']);
       let state = String((first.status as Record<string, any>).state);
+      let pigStatus = String(a2aV1TaskToPig(first).status ?? state);
       if (terminal.has(state)) return;
 
       const timeoutMs = opts?.streamTimeoutMs && opts.streamTimeoutMs > 0 ? opts.streamTimeoutMs : 15_000;
@@ -347,8 +360,10 @@ export class A2AJsonRpcAdapter {
         const cur = await this.resolveV1Task(taskId);
         if (!cur) break;
         const nextState = String((cur.status as Record<string, any>).state);
-        if (nextState !== state || terminal.has(nextState)) {
+        const nextPigStatus = String(a2aV1TaskToPig(cur).status ?? nextState);
+        if (nextState !== state || nextPigStatus !== pigStatus || terminal.has(nextState)) {
           state = nextState;
+          pigStatus = nextPigStatus;
           yield {
             jsonrpc: '2.0',
             id,
@@ -357,6 +372,7 @@ export class A2AJsonRpcAdapter {
                 taskId,
                 ...(cur.contextId ? { contextId: cur.contextId } : {}),
                 status: cur.status,
+                ...(pigStatusOverrideMetadata(cur.status, cur.metadata) ? { metadata: pigStatusOverrideMetadata(cur.status, cur.metadata) } : {}),
               },
             },
           };
