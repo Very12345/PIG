@@ -31,6 +31,13 @@ export type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from '
 export { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
 export type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
 export { EnergyAutonomyController } from './energy-autonomy.js';
+export {
+  PlatformProfileSchema,
+  buildLocalPlatformProfile,
+  evaluatePlatformProfileMatch,
+  validateUnitPlatformRequirements,
+} from './platform-profile.js';
+export type { PlatformProfile, UnitPlatformRequirements } from './platform-profile.js';
 export { EnergyOffloadCoordinator } from './energy-offload.js';
 export type { EnergyOffloadCoordinatorOptions, EnergyOffloadStepReport } from './energy-offload.js';
 export type { EnergyAutonomyOptions, EnergyAutonomyThresholds, EnergyLadderLevel } from './energy-autonomy.js';

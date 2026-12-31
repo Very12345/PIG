@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PigException } from '@pig/contract';
+import { buildLocalPlatformProfile, evaluatePlatformProfileMatch, validateUnitPlatformRequirements } from './platform-profile.js';
+import type { PlatformProfile, UnitPlatformRequirements } from './platform-profile.js';
 
 export interface SubprocessUnitHostOptions {
   unitId: string;
@@ -22,6 +24,10 @@ export interface SubprocessUnitHostOptions {
   env?: Record<string, string>;
   onCrash?: (info: { exitCode?: number | null; signal?: string | null; restartCount: number }) => void;
   onUnitRpc?: (method: string, params: unknown) => Promise<unknown> | unknown;
+  /** Optional Unit Platform Profile requirements (PLAN §12.3); enforced BEFORE child_process.fork. Omitted = backward-compatible no constraint. */
+  platformRequirements?: UnitPlatformRequirements;
+  /** Explicit measured host PlatformProfile override (tests / runtime with known Vault protection); defaults to local fs-only probe. */
+  platformProfile?: PlatformProfile;
 }
 
 export interface SubprocessExecuteOptions {
@@ -175,6 +181,8 @@ export class SubprocessUnitHost {
   private stopPromise: Promise<void> | null = null;
   private intentionalExits = new WeakSet<ChildProcess>();
   private idleTimer?: NodeJS.Timeout;
+  private readonly platformRequirements?: UnitPlatformRequirements;
+  private readonly platformProfileOverride?: PlatformProfile;
   private restartTimestamps: number[] = [];
   private pending = new Map<string, PendingRequest>();
   /** Timed-out / cancelled requests whose caller already rejected; awaiting child ack before grace escalation. */
@@ -195,6 +203,8 @@ export class SubprocessUnitHost {
     this.env = opts.env;
     this.onCrashCb = opts.onCrash;
     this.onUnitRpc = opts.onUnitRpc;
+    this.platformRequirements = validateUnitPlatformRequirements(opts.platformRequirements);
+    this.platformProfileOverride = opts.platformProfile;
   }
 
   get pid(): number | undefined {
@@ -218,6 +228,16 @@ export class SubprocessUnitHost {
   }
 
   private spawnAndWaitReady(): Promise<void> {
+    if (this.platformRequirements) {
+      const profile = this.platformProfileOverride ?? buildLocalPlatformProfile();
+      const match = evaluatePlatformProfileMatch(profile, this.platformRequirements);
+      if (!match.ok) {
+        return Promise.reject(new PigException('PIG_PLATFORM_UNSUPPORTED', `Unit ${this.unitId} rejected before spawn by Platform Profile: ${match.reasons.join('; ')}`, {
+          retryable: false,
+          details: { reason: 'platform_profile_mismatch', unitId: this.unitId, reasons: match.reasons, profileLibc: profile.libc, profileVaultProtection: profile.vaultProtection },
+        }));
+      }
+    }
     const script = resolveChildScript();
     return new Promise<void>((resolve, reject) => {
       const child = fork(script, [], {
