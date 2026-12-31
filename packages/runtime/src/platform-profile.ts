@@ -117,3 +117,16 @@ export function evaluatePlatformProfileMatch(
 
   return { ok: reasons.length === 0, reasons };
 }
+
+/** Resolve plugin platform requirements: explicit option > manifest.platformRequirements > manifest.sandbox.platformRequirements. */
+export function resolvePluginPlatformRequirements(
+  manifest?: Record<string, unknown> | null,
+  explicit?: unknown,
+): UnitPlatformRequirements | undefined {
+  if (explicit !== undefined && explicit !== null) return validateUnitPlatformRequirements(explicit);
+  const m = manifest ?? {};
+  if (m.platformRequirements !== undefined && m.platformRequirements !== null) return validateUnitPlatformRequirements(m.platformRequirements);
+  const sb = m.sandbox && typeof m.sandbox === "object" && !Array.isArray(m.sandbox) ? (m.sandbox as Record<string, unknown>) : undefined;
+  if (sb && sb.platformRequirements !== undefined && sb.platformRequirements !== null) return validateUnitPlatformRequirements(sb.platformRequirements);
+  return undefined;
+}

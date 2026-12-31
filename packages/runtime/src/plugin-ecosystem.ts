@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { PigException } from '@pig/contract';
 import { PluginSandboxHost } from './plugin-sandbox-host.js';
 import { resolvePluginResourceLimits } from './process-resource-limits.js';
+import { resolvePluginPlatformRequirements } from './platform-profile.js';
 import type { PluginHostServiceSurface } from './plugin-sandbox-host.js';
 
 export interface PluginManifestModel {
@@ -1120,6 +1121,7 @@ export class PluginEcosystemManager {
         ...(syncBridgeUrl ? { env: { PIG_SYNC_B_URL: syncBridgeUrl, PIG_SYNC_B_TOKEN: bridgeToken } } : {}),
         defaultTimeoutMs: 120_000,
         resourceLimits: resolvePluginResourceLimits(manifest as unknown as Record<string, unknown>),
+        platformRequirements: resolvePluginPlatformRequirements(manifest as unknown as Record<string, unknown>),
         onServiceCall: async (ns, method, args) => {
           if (state.stopped || this.active.get(pluginId) !== state) {
             throw new PigException('PIG_CAPABILITY_UNAVAILABLE', `plugin ${pluginId} is disabled`);

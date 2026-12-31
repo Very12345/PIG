@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { PigException } from '@pig/contract';
 import { validateUnitResourceLimits, planUnitProcessResourceLaunch } from './process-resource-limits.js';
 import type { UnitResourceLimits, UnitProcessLaunchPlan } from './process-resource-limits.js';
+import { PlatformProfileSchema, buildLocalPlatformProfile, evaluatePlatformProfileMatch, validateUnitPlatformRequirements } from './platform-profile.js';
+import type { PlatformProfile, UnitPlatformRequirements } from './platform-profile.js';
 
 export interface PluginHostServiceSurface {
   namespaces: Record<string, string[]>;
@@ -35,6 +37,10 @@ export interface PluginSandboxHostOptions {
   env?: Record<string, string>;
   /** Optional V8 heap / POSIX rlimit resource limits (default keeps --max-old-space-size=512, no prlimit). */
   resourceLimits?: UnitResourceLimits;
+  /** Optional Platform Profile requirements enforced BEFORE child_process.fork (PLAN §12.3 parity with Unit hosts). */
+  platformRequirements?: UnitPlatformRequirements;
+  /** Explicit measured PlatformProfile override (tests / caller with known vaultProtection); defaults to local fs-only probe. */
+  platformProfile?: PlatformProfile;
   onServiceCall: (
     namespace: string,
     method: string,
@@ -193,6 +199,8 @@ export class PluginSandboxHost {
   private readonly defaultTimeoutMs: number;
   private readonly resourceLimits?: UnitResourceLimits;
   private lastAppliedResourceLaunch?: UnitProcessLaunchPlan['applied'];
+  private readonly platformRequirements?: UnitPlatformRequirements;
+  private readonly platformProfileOverride?: PlatformProfile;
   private child: ChildProcess | null = null;
   private childGeneration = 0;
   private initializedGeneration = 0;
@@ -213,6 +221,8 @@ export class PluginSandboxHost {
     this.nodeId = opts.nodeId;
     this.defaultTimeoutMs = opts.defaultTimeoutMs ?? 120_000;
     this.resourceLimits = validateUnitResourceLimits(opts.resourceLimits);
+    this.platformRequirements = validateUnitPlatformRequirements(opts.platformRequirements);
+    this.platformProfileOverride = opts.platformProfile ? PlatformProfileSchema.parse(opts.platformProfile) : undefined;
   }
 
   /** Returns configured resource limits and the launch plan actually applied (never claims unenforced rlimits). */
@@ -294,6 +304,23 @@ export class PluginSandboxHost {
   }
 
   private spawnAndWaitReady(): Promise<void> {
+    if (this.platformRequirements) {
+      const profile = this.platformProfileOverride ?? buildLocalPlatformProfile();
+      const match = evaluatePlatformProfileMatch(profile, this.platformRequirements);
+      if (!match.ok) {
+        return Promise.reject(new PigException('PIG_PLATFORM_UNSUPPORTED', `Plugin ${this.pluginId} rejected before spawn by Platform Profile: ${match.reasons.join('; ')}`, {
+          retryable: false,
+          details: {
+            reason: 'platform_profile_mismatch',
+            pluginId: this.pluginId,
+            reasons: match.reasons,
+            platform: profile.platform,
+            libc: profile.libc,
+            vaultProtection: profile.vaultProtection,
+          },
+        }));
+      }
+    }
     const prlimitPath = '/usr/bin/prlimit';
     let launchPlan: UnitProcessLaunchPlan;
     try {

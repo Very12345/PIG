@@ -36,6 +36,7 @@ export {
   buildLocalPlatformProfile,
   evaluatePlatformProfileMatch,
   validateUnitPlatformRequirements,
+  resolvePluginPlatformRequirements,
 } from './platform-profile.js';
 export type { PlatformProfile, UnitPlatformRequirements } from './platform-profile.js';
 export { validateUnitResourceLimits, planUnitProcessResourceLaunch, resolvePluginResourceLimits } from './process-resource-limits.js';
