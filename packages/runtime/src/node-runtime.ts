@@ -1287,6 +1287,7 @@ export class NodeRuntime {
     namespace?: string;
     limit?: number;
     approvedBy?: string;
+    caller?: unknown;
     extractFn?: (item: Record<string, unknown>) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
   }): Promise<Record<string, unknown>> {
     const approvedBy = typeof opts?.approvedBy === 'string' ? opts.approvedBy.trim() : '';
@@ -1316,7 +1317,7 @@ export class NodeRuntime {
         });
         const raw = typeof res === 'string' ? res : String(res?.content ?? res?.text ?? '');
         let cleaned = raw.trim();
-        const fence = cleaned.match(/^```(?:json)?s*([sS]*?)s*```$/);
+        const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
         if (fence) cleaned = fence[1]!.trim();
         const first = cleaned.indexOf('{');
         const last = cleaned.lastIndexOf('}');
@@ -1337,8 +1338,18 @@ export class NodeRuntime {
     const summary = await this.memory.reextractPendingEdges(extractFn as any, {
       ...(opts?.namespace ? { namespace: opts.namespace } : {}),
       ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
-      // Never send restricted memory bodies to external LLM providers
-      skip: (item: any) => item?.sensitivity === 'restricted',
+      // Never send restricted memory bodies to external LLM providers; also skip caller namespaces lacking write ACL
+      skip: (item: any) => {
+        if (item?.sensitivity === 'restricted') return true;
+        if (opts?.caller !== undefined) {
+          try {
+            const principal = extractCallerPrincipal(opts.caller, 'local-user');
+            const ns = String(item?.scopeNamespace || item?.namespace || 'personal');
+            if (!this.policy.checkAccess(principal, ns, item?.memoryId ?? null, 'write')) return true;
+          } catch { return true; }
+        }
+        return false;
+      },
     });
     return {
       ok: true,

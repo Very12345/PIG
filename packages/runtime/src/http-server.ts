@@ -1197,6 +1197,7 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         const items = (runtime.memory as any).listPendingEdges({
           ...(namespace ? { namespace } : {}),
           ...(limRaw !== null && limRaw !== '' ? { limit: Number(limRaw) } : {}),
+          caller: httpCaller,
         });
         sendJson(res, 200, { ok: true, items });
         return;
@@ -1207,6 +1208,7 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
           ...(body.namespace !== undefined ? { namespace: String(body.namespace) } : {}),
           ...(body.limit !== undefined ? { limit: Number(body.limit) } : {}),
           ...(body.approvedBy !== undefined ? { approvedBy: String(body.approvedBy) } : {}),
+          caller: httpCaller,
         });
         sendJson(res, 200, out);
         return;

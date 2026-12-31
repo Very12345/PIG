@@ -2678,15 +2678,35 @@ export class MemoryCore {
   }
 
   /** Memories whose extraction left no reliable triple (pending_edges=1), for background re-extraction. */
-  listPendingEdges(opts?: { namespace?: string; limit?: number }): MemoryItem[] {
+  listPendingEdges(opts?: { namespace?: string; limit?: number; caller?: unknown }): MemoryItem[] {
     const where = ['pending_edges = 1', "status = 'active'"];
     const params: any[] = [];
     if (opts?.namespace) { where.push('namespace=?'); params.push(opts.namespace); }
     const limit = opts?.limit && opts.limit > 0 ? Math.min(1000, Math.floor(opts.limit)) : 200;
+    const hasCaller = opts !== undefined && Object.prototype.hasOwnProperty.call(opts, 'caller') && opts.caller !== undefined;
+    const scanLimit = hasCaller ? Math.min(1000, Math.max(limit, limit * 4)) : limit;
     const rows = this.raw
       .prepare(`SELECT * FROM memory_items WHERE ${where.join(' AND ')} ORDER BY recorded_at DESC LIMIT ?`)
-      .all(...params, limit) as any[];
-    return rows.map(rowToItem);
+      .all(...params, scanLimit) as any[];
+    const items = rows.map(rowToItem);
+    if (!hasCaller) return items;
+    const out: MemoryItem[] = [];
+    for (const item of items) {
+      if (out.length >= limit) break;
+      if (this.aclCheck) {
+        const r = this.aclCheck(opts!.caller, item);
+        if (typeof r !== 'boolean' || !r) continue;
+      }
+      if (item.sensitivity === 'restricted') {
+        const c = opts!.caller as any;
+        const callerAllowedRestricted = Boolean(
+          c && (c.allowRestricted === true || c.canAccessRestricted === true || (c.principalType === 'user' && c.principalId && c.principalId === item.subjectId)),
+        );
+        if (!callerAllowedRestricted) continue;
+      }
+      out.push(item);
+    }
+    return out;
   }
 
   /**
