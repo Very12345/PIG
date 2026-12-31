@@ -107,6 +107,15 @@ jobs:
           tests/plugin-platform-requirements-gate.test.ts
           tests/memory-pending-reextract-runtime.test.ts
           tests/memory-pending-acl-restricted.test.ts
+          tests/agent-delegate-concurrency.test.ts
+          tests/audio-capture-state-machine.test.ts
+          tests/privacy-leaks-gate.test.ts
+          tests/workflow-dynamic-loadshed.test.ts
+          tests/wasm-tier-sandbox.test.ts
+          tests/fix-w1-memctx.test.ts
+          tests/integration-policy-workflow-provider.test.ts
+          tests/fix-w2-r2-interaction.test.ts
+          tests/deployment-policy-apply.test.ts
           tests/external-agent-cli-readonly.test.ts
           tests/http-all-routes-live.test.ts
           tests/protocol-adapters-http.test.ts
