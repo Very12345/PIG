@@ -1135,6 +1135,20 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
+      if (method === 'GET' && pathname === '/v1/deployment-policy/data-replicas') {
+        sendJson(res, 200, runtime.applyDataReplicaPolicy({ dryRun: true }));
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/deployment-policy/data-replicas') {
+        const body = await readJsonBody(req);
+        const out = runtime.applyDataReplicaPolicy({
+          ...(body.dryRun !== undefined ? { dryRun: body.dryRun !== false } : {}),
+          ...(Array.isArray(body.namespaces) ? { namespaces: body.namespaces.map(String) } : {}),
+          ...(body.approvedBy !== undefined ? { approvedBy: String(body.approvedBy) } : {}),
+        });
+        sendJson(res, 200, out);
+        return;
+      }
       if (method === 'POST' && pathname === '/v1/deployment-policy/placement-score') {
         const body = await readJsonBody(req);
         const out = await runtime.scoreDeploymentPlacement(body as Record<string, unknown> & { capabilityId: string });

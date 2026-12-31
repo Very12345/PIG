@@ -47,7 +47,7 @@ export {
   KNOWN_CORE_IDS,
   getDefaultDeploymentPolicy,
   resolveDeploymentPolicy,
-  isAllowedVerticalModelId, mapDeploymentModelIdToCatalogKeys,
+  isAllowedVerticalModelId, mapDeploymentModelIdToCatalogKeys, planNamespaceReplicaPolicies,
   isCoreEnabledInPolicy,
   evaluateAutoInstallPermission,
   planDeploymentActions,

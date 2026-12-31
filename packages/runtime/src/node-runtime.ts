@@ -43,7 +43,7 @@ import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 import { BrowserTabBridgeManager, resolveBrowserTabBridgeAutoStartConfig } from './browser-tab-bridge-manager.js';
 import { EnergyAutonomyController } from './energy-autonomy.js';
-import { getDefaultDeploymentPolicy, resolveDeploymentPolicy, planDeploymentActions, mapDeploymentModelIdToCatalogKeys } from './deployment-policy.js';
+import { getDefaultDeploymentPolicy, resolveDeploymentPolicy, planDeploymentActions, mapDeploymentModelIdToCatalogKeys, planNamespaceReplicaPolicies } from './deployment-policy.js';
 import type { DeploymentPolicy } from './deployment-policy.js';
 import type { EnergyAutonomyOptions } from './energy-autonomy.js';
 import type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
@@ -1461,6 +1461,85 @@ export class NodeRuntime {
     return this.deploymentPolicyCache;
   }
 
+  /**
+   * Preview (dryRun default true) or apply policy.dataReplicaCount into DataCore namespace storage policies.
+   * Non-dry apply requires approvedBy AND explicit non-empty namespaces array (never mass-rewrites all namespaces).
+   * Note: replicaCount sets DataCore desiredReplicaCount target, NOT a background cross-node blob puller by itself.
+   */
+  applyDataReplicaPolicy(opts?: { namespaces?: string[]; dryRun?: boolean; approvedBy?: string }): Record<string, any> {
+    const policy = this.getDeploymentPolicy();
+    const dryRun = opts?.dryRun !== false;
+    const approvedBy = typeof opts?.approvedBy === 'string' ? opts.approvedBy.trim() : '';
+
+    let targetNamespaces: string[];
+    if (opts?.namespaces !== undefined) {
+      if (!Array.isArray(opts.namespaces) || opts.namespaces.length === 0 || opts.namespaces.length > 50 || opts.namespaces.some((n) => typeof n !== 'string' || !n.trim())) {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'namespaces must be a non-empty string array of length 1..50 when provided', { retryable: false });
+      }
+      targetNamespaces = [...new Set(opts.namespaces.map((n) => n.trim()))];
+    } else {
+      if (!dryRun) {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'non-dry applyDataReplicaPolicy requires explicit non-empty namespaces array (refuses to rewrite all namespaces implicitly)', { retryable: false });
+      }
+      targetNamespaces = (this.data.listNamespaces() as string[]).slice(0, 100);
+    }
+
+    if (!dryRun && !approvedBy) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'applyDataReplicaPolicy with dryRun=false requires explicit non-empty approvedBy', { retryable: false });
+    }
+
+    const existingSet = new Set(this.data.listNamespaces() as string[]);
+    const readCurCount = (ns: string): number | null => {
+      if (!existingSet.has(ns)) return null;
+      const cur = this.data.getNamespaceStoragePolicy(ns) as { replicaCount?: unknown };
+      return typeof cur?.replicaCount === 'number' ? cur.replicaCount : null;
+    };
+    const plan = planNamespaceReplicaPolicies(
+      policy.dataReplicaCount,
+      targetNamespaces.map((ns) => ({ namespace: ns, exists: existingSet.has(ns), currentNsReplicaCount: readCurCount(ns) })),
+    );
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        targetReplicaCount: policy.dataReplicaCount,
+        plan,
+        applied: [],
+        summary: {
+          plannedCount: plan.length,
+          alreadyMatches: plan.filter((p) => p.plannedAction === 'already_matches').length,
+        },
+      };
+    }
+
+    const applied = targetNamespaces.map((ns) => {
+      const beforeReplicaCount = readCurCount(ns);
+      this.data.setNamespaceStoragePolicy(ns, { replicaCount: policy.dataReplicaCount });
+      const after = this.data.getNamespaceStoragePolicy(ns) as { replicaCount?: number };
+      const afterReplicaCount = typeof after.replicaCount === 'number' ? after.replicaCount : null;
+      return {
+        namespace: ns,
+        beforeReplicaCount,
+        afterReplicaCount,
+        matchesTarget: afterReplicaCount === policy.dataReplicaCount,
+        applied: true,
+      };
+    });
+    return {
+      ok: true,
+      dryRun: false,
+      approvedBy,
+      targetReplicaCount: policy.dataReplicaCount,
+      plan,
+      applied,
+      summary: {
+        appliedCount: applied.filter((a) => a.matchesTarget).length,
+        failedCount: applied.filter((a) => !a.matchesTarget).length,
+      },
+    };
+  }
+
   /** Probe local ModelStore completeness (isInstalled checks lock + required files) for policy defaultModelIds. */
   probeDeploymentModelPresence(modelIds?: string[]): {
     presentModelIds: string[];
@@ -1583,6 +1662,7 @@ export class NodeRuntime {
       summary,
       unitResults,
       unitSummary,
+      dataReplicaPlan: this.applyDataReplicaPolicy({ dryRun: true }).plan,
       localPresenceProbe: { modelSource: modelProbeSource, unitSource: unitProbeSource, modelDetails: modelProbe.details },
       unitApplyNote: 'defaultUnitIds are reported in plan/unitResults only; applyDeploymentPolicy never downloads external unit packages or auto-starts unconfigured Unit hosts.',
     };

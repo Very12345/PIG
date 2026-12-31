@@ -169,6 +169,39 @@ export interface DeploymentPluginPlanItem {
   reason: string;
 }
 
+export interface NamespaceReplicaPlanItem {
+  namespace: string;
+  exists: boolean;
+  targetReplicaCount: number;
+  currentNsReplicaCount: number | null;
+  plannedAction: 'already_matches' | 'set_namespace_replica_count';
+  reason: string;
+}
+
+/** Pure planner for applying policy.dataReplicaCount to explicit DataCore namespaces (namespace default level). */
+export function planNamespaceReplicaPolicies(
+  targetReplicaCount: number,
+  items: Array<{ namespace: string; exists: boolean; currentNsReplicaCount: number | null }>,
+): NamespaceReplicaPlanItem[] {
+  if (!Number.isInteger(targetReplicaCount) || targetReplicaCount < 1 || targetReplicaCount > 16) {
+    throw new PigException('PIG_INVALID_ARGUMENT', 'targetReplicaCount must be an integer in 1..16', { retryable: false });
+  }
+  return items.map((it) => {
+    const currentNsReplicaCount = typeof it.currentNsReplicaCount === 'number' ? it.currentNsReplicaCount : null;
+    const already = it.exists === true && currentNsReplicaCount === targetReplicaCount;
+    return {
+      namespace: String(it.namespace),
+      exists: it.exists === true,
+      targetReplicaCount,
+      currentNsReplicaCount,
+      plannedAction: already ? 'already_matches' : 'set_namespace_replica_count',
+      reason: already
+        ? 'namespace_policy_replica_count_already_matches'
+        : (it.exists ? 'will_set_namespace_default_replica_count_dir_and_object_overrides_still_apply' : 'namespace_does_not_exist_yet_will_be_created_on_apply'),
+    };
+  });
+}
+
 export const BUNDLED_UNIT_PACKAGE_IDS = [
   '@pig/unit-code-exec',
   '@pig/unit-ocr-contract',
