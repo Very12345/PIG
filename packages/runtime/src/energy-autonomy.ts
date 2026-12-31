@@ -13,6 +13,7 @@ export interface EnergyAutonomyThresholds {
   plugInCountdownMs: number;
   shedExtraReservePercent: number;
   deferExtraReservePercent: number;
+  loadShedMaxConcurrentSteps: number;
 }
 
 export interface EnergyAutonomyOptions {
@@ -33,6 +34,7 @@ const DEFAULT_THRESHOLDS: EnergyAutonomyThresholds = {
   plugInCountdownMs: 60_000,
   shedExtraReservePercent: 0.15,
   deferExtraReservePercent: 0.25,
+  loadShedMaxConcurrentSteps: 2,
 };
 
 const LEVEL_KINDS: Record<EnergyLadderLevel, string> = {
@@ -80,6 +82,9 @@ export class EnergyAutonomyController {
 
   start(): void {
     this.running = true;
+    if (typeof this.runtime.workflow.setDynamicConcurrencyCapProvider === 'function') {
+      this.runtime.workflow.setDynamicConcurrencyCapProvider(() => this.runtime.energy.getAutonomyMaxConcurrentSteps?.());
+    }
     if (this.subscribeSnapshots && !this.unsubscribeSnapshot && typeof this.runtime.energy.onPowerSnapshot === 'function') {
       this.unsubscribeSnapshot = this.runtime.energy.onPowerSnapshot(() => {
         void this.evaluateNow().catch(() => undefined);
@@ -89,6 +94,9 @@ export class EnergyAutonomyController {
 
   stop(): void {
     this.running = false;
+    if (typeof this.runtime.workflow.setDynamicConcurrencyCapProvider === 'function') {
+      try { this.runtime.workflow.setDynamicConcurrencyCapProvider(undefined); } catch { /* ignore */ }
+    }
     if (this.unsubscribeSnapshot) {
       try { this.unsubscribeSnapshot(); } catch { /* ignore */ }
       this.unsubscribeSnapshot = undefined;
@@ -100,6 +108,7 @@ export class EnergyAutonomyController {
   }
 
   private releaseHolds(): void {
+    try { this.runtime.energy.setAutonomyMaxConcurrentSteps(undefined); } catch { /* ignore */ }
     try { this.runtime.energy.setAutonomyExtraReservePercent(0); } catch { /* ignore */ }
     try { this.runtime.energy.setAutonomyHardPause(false); } catch { /* ignore */ }
   }
@@ -220,6 +229,7 @@ export class EnergyAutonomyController {
 
     if (n === 3) {
       this.runtime.energy.setAutonomyExtraReservePercent(this.thresholds.shedExtraReservePercent);
+      this.runtime.energy.setAutonomyMaxConcurrentSteps(this.thresholds.loadShedMaxConcurrentSteps);
       if (this.loadShedHook) {
         try { await this.loadShedHook({ extraReservePercent: this.thresholds.shedExtraReservePercent, snapshot: snap }); } catch { /* ignore */ }
       }
@@ -228,6 +238,7 @@ export class EnergyAutonomyController {
         level: n, kind, atMs,
         detail: {
           extraReservePercent: this.runtime.energy.getAutonomyExtraReservePercent(),
+          maxConcurrentStepsCap: this.runtime.energy.getAutonomyMaxConcurrentSteps() ?? null,
           E_allocatableWh: Number.isFinite(b?.E_allocatable) ? b.E_allocatable : null,
           reservePercent: b?.reservePercent,
         },
@@ -305,6 +316,7 @@ export class EnergyAutonomyController {
       nextStepAtMs: this.level >= 1 && this.level < 5 ? this.stepEnteredAtMs + this.thresholds.stepDwellMs : null,
       plugInDeadlineMs: this.plugInDeadlineMs,
       extraReservePercent: this.runtime.energy.getAutonomyExtraReservePercent(),
+      maxConcurrentStepsCap: this.runtime.energy.getAutonomyMaxConcurrentSteps() ?? null,
       hardPauseActive: this.runtime.energy.getAutonomyHardPause(),
       deferReport: this.lastDeferReport,
       lastEval: this.lastEvalSummary,

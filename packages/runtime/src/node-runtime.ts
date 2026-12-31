@@ -1294,6 +1294,7 @@ export class NodeRuntime {
         enabled: false, running: false, level: 0, kind: 'disabled', inDeficit: false,
         stepEnteredAtMs: 0, nextStepAtMs: null, plugInDeadlineMs: null,
         extraReservePercent: this.energy.getAutonomyExtraReservePercent(),
+        maxConcurrentStepsCap: this.energy.getAutonomyMaxConcurrentSteps(),
         hardPauseActive: this.energy.getAutonomyHardPause(),
         deferReport: null, lastEval: null, history: [],
       };

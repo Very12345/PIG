@@ -312,6 +312,12 @@ export class WorkflowEngine {
   private readonly loadedWindows = new Set<string>();
   private readonly streamListeners = new Map<string, Set<(chunk: StreamChunkLike) => void>>();
   private maxStepConcurrency = 4;
+  private dynamicConcurrencyCapProvider?: () => number | undefined;
+
+  /** Dynamic per-wave concurrency cap hook (e.g. energy autonomy load-shedding); undefined restores configured cap. */
+  setDynamicConcurrencyCapProvider(fn?: (() => number | undefined) | null): void {
+    this.dynamicConcurrencyCapProvider = typeof fn === 'function' ? fn : undefined;
+  }
 
   constructor(opts: WorkflowEngineOptions) {
     if (opts?.db) {
@@ -1716,13 +1722,22 @@ export class WorkflowEngine {
         if (remaining.length === 0) break;
 
         // Collect all runnable steps in the current topological wave (all dependsOn satisfied).
+        let waveMaxConcurrency = maxConcurrency;
+        if (this.dynamicConcurrencyCapProvider) {
+          try {
+            const dynCap = this.dynamicConcurrencyCapProvider();
+            if (typeof dynCap === 'number' && Number.isFinite(dynCap) && dynCap >= 1) {
+              waveMaxConcurrency = Math.max(1, Math.min(maxConcurrency, Math.floor(dynCap)));
+            }
+          } catch { /* provider errors never break wave scheduling */ }
+        }
         const readyWave: number[] = [];
         for (const stepIndex of remaining) {
           const step = steps[stepIndex];
           const deps = Array.isArray(step.dependsOn) ? (step.dependsOn as number[]) : [];
           if (deps.every((d) => completed.has(d))) {
             readyWave.push(stepIndex);
-            if (readyWave.length >= maxConcurrency) break;
+            if (readyWave.length >= waveMaxConcurrency) break;
           }
         }
         if (readyWave.length === 0) {

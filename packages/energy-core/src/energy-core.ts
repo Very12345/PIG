@@ -299,6 +299,23 @@ export class EnergyCore {
     this.writeEnergyMeta('autonomy_extra_reserve_pct', String(pct));
   }
 
+  private autonomyMaxConcurrentStepsValue?: number;
+
+  getAutonomyMaxConcurrentSteps(): number | undefined {
+    return this.autonomyMaxConcurrentStepsValue;
+  }
+
+  setAutonomyMaxConcurrentSteps(cap: number | undefined): void {
+    if (cap === undefined) {
+      this.autonomyMaxConcurrentStepsValue = undefined;
+      return;
+    }
+    if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > 64) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'autonomyMaxConcurrentSteps must be an integer in 1..64 or undefined to clear', { retryable: false });
+    }
+    this.autonomyMaxConcurrentStepsValue = cap;
+  }
+
   getAutonomyHardPause(): boolean {
     const raw = this.readEnergyMeta('autonomy_hard_pause');
     if (raw !== null) return raw === '1' || raw === 'true';
