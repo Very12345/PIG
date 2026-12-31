@@ -71,7 +71,7 @@ describe('F-57 Deployment Policy defaultUnitIds deterministic planning and hones
     });
 
     // dryRun defaults true
-    const dry: any = await rt.applyDeploymentPolicy({ candidatePluginIds: ['official.local-plug'] });
+    const dry: any = await rt.applyDeploymentPolicy({ candidatePluginIds: ['official.local-plug'], presentUnitIds: [] });
     expect(dry.dryRun).toBe(true);
     expect(calls).toEqual([]); // dryRun never calls ensureEnabled
     expect(dry.plan.units).toHaveLength(3);
@@ -84,7 +84,7 @@ describe('F-57 Deployment Policy defaultUnitIds deterministic planning and hones
     expect(calls).toEqual([]);
 
     // Approved non-dry run executes ONLY plugin allowlist items via ensureEnabled, never unitIds
-    const real: any = await rt.applyDeploymentPolicy({ dryRun: false, approvedBy: 'reviewer-1', candidatePluginIds: ['official.local-plug'] });
+    const real: any = await rt.applyDeploymentPolicy({ dryRun: false, approvedBy: 'reviewer-1', candidatePluginIds: ['official.local-plug'], presentUnitIds: [] });
     expect(real.dryRun).toBe(false);
     expect(calls.map((c) => c.id)).toEqual(['official.local-plug']);
     expect(calls.every((c) => !c.id.startsWith('@') && !c.id.startsWith('@pig/unit'))).toBe(true);

@@ -177,6 +177,21 @@ export const BUNDLED_UNIT_PACKAGE_IDS = [
   '@pig/unit-asr-paraformer',
 ] as const;
 
+/** Map a deployment defaultModelIds entry to local ModelStore catalog modelKeys WITHOUT cross-model aliasing (bge-m3 never maps bge-small-en). */
+export function mapDeploymentModelIdToCatalogKeys(modelId: string, catalogKeys: string[]): string[] {
+  if (typeof modelId !== 'string' || !modelId.trim()) return [];
+  const id = modelId.trim();
+  if (catalogKeys.includes(id)) return [id];
+  const m = id.toLowerCase();
+  if (m === 'bge-m3' || m === 'xenova/bge-m3') {
+    return catalogKeys.filter((k) => k.toLowerCase().includes('bge-m3'));
+  }
+  if (m === 'paraformer' || m === 'paraformer-zh-int8' || m === 'asr-paraformer-zh-int8') {
+    return catalogKeys.filter((k) => k.toLowerCase().includes('paraformer'));
+  }
+  return [];
+}
+
 export interface DeploymentUnitPlanItem {
   unitId: string;
   bundled: boolean;

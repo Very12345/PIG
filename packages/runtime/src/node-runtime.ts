@@ -42,7 +42,7 @@ import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 import { BrowserTabBridgeManager, resolveBrowserTabBridgeAutoStartConfig } from './browser-tab-bridge-manager.js';
 import { EnergyAutonomyController } from './energy-autonomy.js';
-import { getDefaultDeploymentPolicy, resolveDeploymentPolicy, planDeploymentActions } from './deployment-policy.js';
+import { getDefaultDeploymentPolicy, resolveDeploymentPolicy, planDeploymentActions, mapDeploymentModelIdToCatalogKeys } from './deployment-policy.js';
 import type { DeploymentPolicy } from './deployment-policy.js';
 import type { EnergyAutonomyOptions } from './energy-autonomy.js';
 import type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
@@ -1340,10 +1340,46 @@ export class NodeRuntime {
     return this.deploymentPolicyCache;
   }
 
+  /** Probe local ModelStore completeness (isInstalled checks lock + required files) for policy defaultModelIds. */
+  probeDeploymentModelPresence(modelIds?: string[]): {
+    presentModelIds: string[];
+    details: Array<{ modelId: string; catalogKeys: string[]; installedCatalogKeys: string[]; present: boolean }>;
+  } {
+    const catalogKeys = this.modelStore.listCatalog().map((c) => String(c.modelKey));
+    const list = modelIds ?? this.getDeploymentPolicy().defaultModelIds;
+    const details: Array<{ modelId: string; catalogKeys: string[]; installedCatalogKeys: string[]; present: boolean }> = [];
+    for (const modelId of list.map(String)) {
+      const mapped = mapDeploymentModelIdToCatalogKeys(modelId, catalogKeys);
+      const installedCatalogKeys = mapped.filter((k) => { try { return this.modelStore.isInstalled(k); } catch { return false; } });
+      details.push({ modelId, catalogKeys: mapped, installedCatalogKeys, present: installedCatalogKeys.length > 0 });
+    }
+    return {
+      presentModelIds: details.filter((d) => d.present).map((d) => d.modelId),
+      details,
+    };
+  }
+
+  /** Probe Unit hosts actually configured in this runtime (host presence, distinct from model weights). */
+  probeRuntimeUnitPresence(): string[] {
+    const hostIds = new Set<string>([
+      ...Object.keys(this.unitHostMap || {}),
+      ...this.unitHosts.map((h) => String(h.unitId)),
+    ]);
+    const out = new Set<string>(hostIds);
+    if (hostIds.has('code-exec')) out.add('@pig/unit-code-exec');
+    if (hostIds.has('embedding-bge') || hostIds.has('embedding-bge-transformers')) out.add('@pig/unit-embedding-bge');
+    if (hostIds.has('asr-paraformer') || hostIds.has('asr-paraformer-real-onnx') || this.unitHostMap['asr-paraformer']) out.add('@pig/unit-asr-paraformer');
+    if (hostIds.has('power-pc') || this.unitHostMap['power-pc']) out.add('@pig/unit-power-pc');
+    if (hostIds.has('ocr-contract') || this.unitHostMap['ocr-contract']) out.add('@pig/unit-ocr-contract');
+    return [...out];
+  }
+
   async applyDeploymentPolicy(opts?: {
     dryRun?: boolean;
     approvedBy?: string;
     candidatePluginIds?: string[];
+    presentModelIds?: string[];
+    presentUnitIds?: string[];
   }): Promise<Record<string, unknown>> {
     const dryRun = opts?.dryRun !== false; // default TRUE: preview only, zero side effects
     const approvedBy = typeof opts?.approvedBy === 'string' ? opts.approvedBy.trim() : '';
@@ -1351,7 +1387,17 @@ export class NodeRuntime {
       throw new PigException('PIG_INVALID_ARGUMENT', 'applyDeploymentPolicy with dryRun=false requires explicit non-empty approvedBy identity for audit', { retryable: false });
     }
     const policy = this.getDeploymentPolicy();
-    const plan = planDeploymentActions(policy, { ...(Array.isArray(opts?.candidatePluginIds) ? { candidatePluginIds: opts.candidatePluginIds } : {}) });
+    const modelProbe = Array.isArray(opts?.presentModelIds)
+      ? { presentModelIds: opts!.presentModelIds!, details: null }
+      : this.probeDeploymentModelPresence(policy.defaultModelIds);
+    const modelProbeSource = Array.isArray(opts?.presentModelIds) ? 'caller_supplied' : 'model_store_isInstalled';
+    const unitPresent = Array.isArray(opts?.presentUnitIds) ? opts!.presentUnitIds! : this.probeRuntimeUnitPresence();
+    const unitProbeSource = Array.isArray(opts?.presentUnitIds) ? 'caller_supplied' : 'runtime_unit_hosts';
+    const plan = planDeploymentActions(policy, {
+      ...(Array.isArray(opts?.candidatePluginIds) ? { candidatePluginIds: opts.candidatePluginIds } : {}),
+      presentModelIds: modelProbe.presentModelIds,
+      presentUnitIds: unitPresent,
+    });
     const results: Array<Record<string, unknown>> = [];
 
     for (const item of plan.plugins) {
@@ -1392,6 +1438,7 @@ export class NodeRuntime {
     const unitResults = plan.units.map((u) => ({
       unitId: u.unitId,
       plannedAction: u.plannedAction,
+      present: u.present,
       permittedByPolicy: u.permittedByPolicy,
       status: u.plannedAction === 'already_present_noop' ? 'already_present_not_applied' : u.plannedAction,
       applied: false,
@@ -1415,6 +1462,7 @@ export class NodeRuntime {
       summary,
       unitResults,
       unitSummary,
+      localPresenceProbe: { modelSource: modelProbeSource, unitSource: unitProbeSource, modelDetails: modelProbe.details },
       unitApplyNote: 'defaultUnitIds are reported in plan/unitResults only; applyDeploymentPolicy never downloads external unit packages or auto-starts unconfigured Unit hosts.',
     };
   }
