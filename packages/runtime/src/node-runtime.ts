@@ -40,6 +40,8 @@ import type { TtsProvider, TtsSynthesisResult } from './tts.js';
 import { revokeTokenAndGossipOnRuntime, isTrustedRevocationIssuer, relayNewRevocationRecords, flushRevocationOutbox } from './revocation-gossip-sync.js';
 import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
+import { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
+import type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
 import { DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './external-agent/acp-stdio.js';
 import { deriveNodeTlsCertificate, verifyNodeCertMatchesIdentity } from './node-tls-identity.js';
 import type { NodeTlsCertificate } from './node-tls-identity.js';
@@ -1245,6 +1247,30 @@ export class NodeRuntime {
     return this.getMcpExternalManager().disconnectServer(serverId);
   }
 
+  private browserTabBridgeManager?: BrowserTabBridgeManager;
+
+  getBrowserTabBridgeManager(): BrowserTabBridgeManager {
+    if (!this.browserTabBridgeManager) this.browserTabBridgeManager = new BrowserTabBridgeManager(this);
+    return this.browserTabBridgeManager;
+  }
+
+  getBrowserTabBridge(): import('@pig/adapter-browser-tab-bridge').BrowserTabBridgeHost | undefined {
+    return this.browserTabBridgeManager?.getHost();
+  }
+
+  async startBrowserTabBridge(cfg: BrowserTabBridgeStartConfig): Promise<BrowserTabBridgeStatus> {
+    return this.getBrowserTabBridgeManager().start(cfg);
+  }
+
+  async stopBrowserTabBridge(): Promise<boolean> {
+    if (!this.browserTabBridgeManager) return false;
+    return this.browserTabBridgeManager.stop();
+  }
+
+  getBrowserTabBridgeStatus(): BrowserTabBridgeStatus {
+    return this.getBrowserTabBridgeManager().status();
+  }
+
   registerCapability(
     descriptor: Record<string, any> & { capabilityId: string },
     calcOpts?: { networkDependency?: string; modelReady?: boolean },
@@ -2099,6 +2125,9 @@ export class NodeRuntime {
     this.started = false;
     if (this.mcpExternalManager) {
       try { await this.mcpExternalManager.closeAll(); } catch { /* ignore */ }
+    }
+    if (this.browserTabBridgeManager) {
+      try { await this.browserTabBridgeManager.stop(); } catch { /* ignore */ }
     }
     try { this.routine.stopTimer(); } catch { /* ignore */ }
     try { this.workflow.stopTriggerTimer?.(); } catch { /* ignore */ }

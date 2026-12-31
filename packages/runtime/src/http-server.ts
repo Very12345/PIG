@@ -913,6 +913,46 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
+      // ADR-0013 Tier-1 runtime-managed browser tab bridge (loopback bridge server separate from admin management routes)
+      if (method === 'GET' && pathname === '/v1/browser/tab-bridge') {
+        sendJson(res, 200, { ok: true, ...runtime.getBrowserTabBridgeStatus() });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/browser/tab-bridge/start') {
+        const body = await readJsonBody(req);
+        const st = await runtime.startBrowserTabBridge({
+          allowedDomains: Array.isArray(body.allowedDomains) ? body.allowedDomains.map(String) : [],
+          ...(body.port !== undefined ? { port: Number(body.port) } : {}),
+          ...(body.defaultTtlMs !== undefined ? { defaultTtlMs: Number(body.defaultTtlMs) } : {}),
+          ...(body.maxTtlMs !== undefined ? { maxTtlMs: Number(body.maxTtlMs) } : {}),
+          ...(Array.isArray(body.allowedExtensionOrigins) ? { allowedExtensionOrigins: body.allowedExtensionOrigins.map(String) } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...st });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/browser/tab-bridge/grants') {
+        const body = await readJsonBody(req);
+        const mgr = runtime.getBrowserTabBridgeManager();
+        const grant = mgr.grant({
+          tabId: Number(body.tabId),
+          origin: String(body.origin || ''),
+          ...(body.ttlMs !== undefined ? { ttlMs: Number(body.ttlMs) } : {}),
+        });
+        sendJson(res, 200, { ok: true, ...grant });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/browser/tab-bridge/revoke') {
+        const body = await readJsonBody(req);
+        const revoked = runtime.getBrowserTabBridgeManager().revoke(String(body.bindingId || ''));
+        sendJson(res, 200, { ok: true, revoked });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/browser/tab-bridge/stop') {
+        const stopped = await runtime.stopBrowserTabBridge();
+        sendJson(res, 200, { ok: true, stopped, active: false });
+        return;
+      }
+
       // Preflight, energy, policy, events
       if (method === 'POST' && pathname === '/v1/preflight') {
         const body = await readJsonBody(req);

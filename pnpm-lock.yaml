@@ -573,6 +573,9 @@ importers:
       '@pig/adapter-ag-ui':
         specifier: workspace:*
         version: link:../../adapters/ag-ui
+      '@pig/adapter-browser-tab-bridge':
+        specifier: workspace:*
+        version: link:../../adapters/browser-tab-bridge
       '@pig/adapter-mcp':
         specifier: workspace:*
         version: link:../../adapters/mcp

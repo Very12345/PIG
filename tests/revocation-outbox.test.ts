@@ -57,10 +57,24 @@ describe('F-16 Persistent revocation gossip outbox with backoff, retry and resta
     await rtA.start();
     expect(rtA.policy.countRevocationOutbox(rtB.nodeId)).toBe(signed.records.length);
 
-    // Normal flush before 3s backoff expires -> duePeers 0, nothing sent prematurely
+    // Backoff window gate: set an explicit future next_attempt_at AFTER restart so runtime restart
+    // duration under parallel load cannot race the 3s window. Non-force flush must not send due-undue entries.
+    rtA.policy.rawDb().prepare('UPDATE revocation_gossip_outbox SET next_attempt_at = ? WHERE peer_node_id = ?').run(Date.now() + 60_000, rtB.nodeId);
     const earlyFlush = await rtA.flushRevocationOutbox();
     expect(earlyFlush.duePeers).toBe(0);
     expect(earlyFlush.remaining).toBe(signed.records.length);
+
+    // Failed forced retry while network still down -> outbox rows stay, attempt_count increments and next_attempt_at pushed into backoff future
+    const failedRetry = await rtA.flushRevocationOutbox({ force: true, fetchImpl: failingFetch, timeoutMs: 3000 });
+    expect(failedRetry.deliveredPeers).toBe(0);
+    expect(failedRetry.remaining).toBe(signed.records.length);
+    const backoffRows = rtA.policy.rawDb().prepare('SELECT attempt_count, next_attempt_at, last_error FROM revocation_gossip_outbox WHERE peer_node_id = ?').all(rtB.nodeId) as Array<{ attempt_count: number; next_attempt_at: number; last_error: string }>;
+    expect(backoffRows.length).toBe(signed.records.length);
+    for (const row of backoffRows) {
+      expect(Number(row.attempt_count)).toBeGreaterThanOrEqual(1);
+      expect(Number(row.next_attempt_at)).toBeGreaterThan(Date.now());
+      expect(String(row.last_error || '').length).toBeGreaterThan(0);
+    }
 
     // Force flush now that network/peer reachable -> delivers to B, B revokes token, outbox cleared (acked)
     const forcedFlush = await rtA.flushRevocationOutbox({ force: true, timeoutMs: 8000 });

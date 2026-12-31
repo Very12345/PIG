@@ -2522,14 +2522,30 @@ export class ScenarioBridgeEngine {
             ...m1,
             run: async (ctx) => {
               const prev = ctx.outputs.decompose_physics ?? {};
-              // F-10 opt-in browser DOM context source (structural interface; no direct browser dependency in runtime).
-              // Supports BrowserProfileHost instance ({ readDomText }) or BrowserTabBridgeHost ({ readTabText }).
+              // F-10 opt-in browser DOM context source (structural interface) + F-22 runtime-managed tab bridge via Policy gateway.
+              // Supports BrowserProfileHost instance ({ readDomText }), BrowserTabBridgeHost ({ readTabText }), or pure-JSON
+              // { useRuntimeTabBridge: true, bindingId, localToken } which resolves runtime's hosted bridge through gateway.invoke.
               const browserReader = ctx.input.browserReader && typeof (ctx.input.browserReader as any).readDomText === 'function'
                 ? ctx.input.browserReader as { readDomText: (o: { url?: string; selector?: string; maxChars?: number }) => Promise<{ text?: string; url?: string; title?: string }> }
                 : undefined;
-              const tabBridge = ctx.input.tabBridge && typeof (ctx.input.tabBridge as any).readTabText === 'function'
+              const explicitTabBridge = ctx.input.tabBridge && typeof (ctx.input.tabBridge as any).readTabText === 'function'
                 ? ctx.input.tabBridge as { readTabText: (o: { bindingId: string; localToken: string; selector?: string; maxChars?: number }) => Promise<Record<string, unknown>> }
                 : undefined;
+              const useRuntimeTabBridge = ctx.input.useRuntimeTabBridge === true;
+              const runtimeBridgeAvailable = useRuntimeTabBridge && !explicitTabBridge && Boolean(this.runtime.getBrowserTabBridge?.());
+              const tabBridge = explicitTabBridge
+                ?? (useRuntimeTabBridge
+                  ? {
+                      readTabText: (o: { bindingId: string; localToken: string; selector?: string; maxChars?: number }) => {
+                        if (!this.runtime.getBrowserTabBridge?.()) {
+                          const err = new Error('runtime_browser_tab_bridge_not_started: 运行时 BrowserTabBridgeHost 未启动，未伪造网页上下文');
+                          (err as any).code = 'PIG_PRECONDITION_FAILED';
+                          throw err;
+                        }
+                        return this.runtime.getBrowserTabBridgeManager().readSharedTextViaGateway(o) as Promise<Record<string, unknown>>;
+                      },
+                    }
+                  : undefined);
               if (browserReader || tabBridge) {
                 try {
                   const pageTextRaw: Record<string, unknown> = browserReader
@@ -2554,6 +2570,9 @@ export class ScenarioBridgeEngine {
                       providerId: r.providerId,
                       modelId: r.modelId,
                       browserContextUsed: true,
+                      browserBridgeSource: browserReader ? 'browser_reader_instance' : explicitTabBridge ? 'injected_tab_bridge' : 'runtime_managed_tab_bridge',
+                      viaPolicyGateway: !browserReader && !explicitTabBridge && useRuntimeTabBridge,
+                      browserBridgeActive: runtimeBridgeAvailable,
                       browserPageUrl: pageUrl,
                       browserPageOrigin: pageOrigin,
                       browserIsChatGptOrigin: isChatGptOrigin,

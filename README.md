@@ -358,7 +358,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 以下功能**尚未实现或未达到计划书完整标准**，使用时请勿当成已完成能力：
 
-1. **ADR-0013 Tier-1 MV3 浏览器扩展选 tab 共享通道的联调与常驻接入**：Tier-2 独立 Profile 宿主（`adapters/browser-profile`，`launchPersistentContext`、0700 目录权限、域名白名单逐跳重定向拦截、DOM 污点标记）已实现；Tier-1 宿主协议包 `adapters/browser-tab-bridge`（`BrowserTabBridgeHost`，`tabId+origin+TTL+token` 绑定、不导 Cookie、回环绑定与本地令牌哈希校验）与 MV3 扩展源码包（`extension/`）也已实现（F-02a）。**剩余缺口**：① 尚未在真实 Chrome/Edge 扩展页人工加载该 MV3 包做真账号端到端联调（F-02b，含 service worker 驻留唤醒观察）；② `BrowserTabBridgeHost` 尚未作为常驻服务接入 `NodeRuntime` 配置与 HTTP 生命周期/配对路由，目前需调用方代码实例化后经 `input.tabBridge` 传给 S04。场景 4 已支持 opt-in 传入浏览器宿主读取页面 DOM 作为不可信参考上下文（非 ChatGPT 域名或仅读上下文未自动发帖时如实标 `chatGptWebUsed: false` / `bridged_with_sandbox_fixture`），默认未接入浏览器宿主时仍明确降级；S06 实时双路采集目前也仅完成 `DualChannelCaptureSession` 状态机与 30s/低电逻辑，原生 WASAPI 双路采集设备后端尚未接入（真实双路未覆盖时场景 6 输入标 `sampleAudioFixture`/`simulated` 不冒充真实采集）。
+1. **ADR-0013 Tier-1 MV3 浏览器扩展选 tab 共享通道的联调与常驻接入**：Tier-2 独立 Profile 宿主（`adapters/browser-profile`，`launchPersistentContext`、0700 目录权限、域名白名单逐跳重定向拦截、DOM 污点标记）已实现；Tier-1 宿主协议包 `adapters/browser-tab-bridge`（`BrowserTabBridgeHost`，`tabId+origin+TTL+token` 绑定、不导 Cookie、回环绑定与本地令牌哈希校验）与 MV3 扩展源码包（`extension/`）也已实现（F-02a）。**运行时接入已完成（F-21/F-22）**：`BrowserTabBridgeManager` 已接入 `NodeRuntime`（`performStop` 自动关闭并注销能力），主 HTTP 提供需 `admin` 作用域的管理接口（`GET /v1/browser/tab-bridge`、`POST /v1/browser/tab-bridge/start|grants|revoke|stop`；扩展自身仍直连独立的 `127.0.0.1` 桥端口，`adminToken` 不经主 HTTP 下发，`localToken` 仅在签发时返回一次），`browser.tab.read_shared_text` 注册进 `CapabilityRegistry` 并经 `CapabilityGateway` 过 Policy 与审计；S04 支持纯 JSON `input.useRuntimeTabBridge: true`（配 `bindingId`/`localToken`）经运行时桥走 Gateway 读取页面 DOM。**剩余缺口**：① 尚未在真实 Chrome/Edge 扩展页人工加载该 MV3 包做真账号端到端联调（F-02b，含 service worker 驻留唤醒观察与多标签并发隔离实测）；② 桥启动采用显式按需调用管理接口（默认不随 Runtime 启动自动拉起监听端口，重启后需重新 start 并签发授权）。场景 4 已支持 opt-in 传入浏览器宿主读取页面 DOM 作为不可信参考上下文（非 ChatGPT 域名或仅读上下文未自动发帖时如实标 `chatGptWebUsed: false` / `bridged_with_sandbox_fixture`），默认未接入浏览器宿主时仍明确降级；S06 实时双路采集目前也仅完成 `DualChannelCaptureSession` 状态机与 30s/低电逻辑，原生 WASAPI 双路采集设备后端尚未接入（真实双路未覆盖时场景 6 输入标 `sampleAudioFixture`/`simulated` 不冒充真实采集）。
 2. **外部平台专用 Connector 与账号参数**：
    - 校内树洞、教务课表系统、PKUKnow、学校作业平台的专用登录与接口适配（对应 `U-01`~`U-04`）未预置真实站点参数，需用户填写地址/导出文件或使用通用接口；
    - 机械猪实体硬件 BLE/串口协议（`U-05`）未定义，当前 Pet 主要为软件桌宠与通用 `PetAdapter` 接口；
@@ -380,7 +380,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 按优先级与依赖关系分三档推进（对应 `PLAN.md` 第十五部分 Phase 5~8 的剩余工作）：
 
 ### P0 — 安全闭环与隐私红线补强（优先）
-- 将已实现的 ADR-0013 Tier-1 MV3 选 tab 桥宿主（`BrowserTabBridgeHost`）接入 `NodeRuntime` 常驻生命周期与本地配对/状态 HTTP 路由，并在真实 Chrome/Edge 人工加载 MV3 扩展完成端到端联调（F-02b）。
+- ADR-0013 Tier-1 MV3 选 tab 桥宿主（`BrowserTabBridgeHost`）已完成 `NodeRuntime` 生命周期托管、`admin` 作用域管理 HTTP 接口与 S04 纯 JSON `useRuntimeTabBridge` Policy Gateway 链路（F-21/F-22）；后续在真实 Chrome/Edge 人工加载 MV3 扩展完成端到端联调（F-02b，含 service worker 驻留唤醒）。
 - 接入 OS 级子进程资源与权限硬隔离（Windows Job Object 限额、低权限用户/AppContainer 或 Linux cgroup/seccomp 选项），把当前“进程隔离 + RPC 白名单”升级为 OS 强制边界。
 - 能力令牌跨跳单调衰减链、跨机撤销 gossip（T-14）、L2 `h2s://` `revocations.gossip` 多跳防环中继（F-08）与持久化 Outbox 退避重试（F-16）均已实现；后续可做更大规模对端压力测试。
 - ESLint `no-restricted-imports` 与 CI/`verify-all.mjs` 静态依赖边界门禁已落地（F-15）；ADR 审计剩余 1 个 `ADR-0041` 平台 API 引用启发式 WARN，可在不硬编码设备限制的前提下细化审计规则消除。

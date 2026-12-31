@@ -41,6 +41,7 @@
     "zod": "4.6.7",
     "pino": "10.4.0",
     "@pig/adapter-mcp": "workspace:*",
+    "@pig/adapter-browser-tab-bridge": "workspace:*",
     "@pig/adapter-a2a": "workspace:*",
     "@pig/adapter-ag-ui": "workspace:*"
   }
