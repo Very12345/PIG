@@ -37,7 +37,7 @@ import { PackageManager } from './package-manager.js';
 import { ExternalAgentBridge } from './external-agent/bridge.js';
 import { TtsRegistry, createWindowsSapiTtsProvider, synthesizeViaProvider } from './tts.js';
 import type { TtsProvider, TtsSynthesisResult } from './tts.js';
-import { revokeTokenAndGossipOnRuntime, isTrustedRevocationIssuer, relayNewRevocationRecords } from './revocation-gossip-sync.js';
+import { revokeTokenAndGossipOnRuntime, isTrustedRevocationIssuer, relayNewRevocationRecords, flushRevocationOutbox } from './revocation-gossip-sync.js';
 import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 import { DEFAULT_EXTERNAL_WRITE_TOOL_KINDS } from './external-agent/acp-stdio.js';
@@ -1222,6 +1222,11 @@ export class NodeRuntime {
     delivered: Array<{ nodeId: string; endpoint: string; ok: boolean; status?: number; peerAccepted?: number; error?: string }>;
   }> {
     return revokeTokenAndGossipOnRuntime(this, input);
+  }
+
+  /** Retry pending revocation gossip outbox entries (persisted across restarts). */
+  async flushRevocationOutbox(opts?: { timeoutMs?: number; force?: boolean }): Promise<{ duePeers: number; deliveredPeers: number; remaining: number }> {
+    return flushRevocationOutbox(this, opts);
   }
 
   private mcpExternalManager?: McpExternalServerManager;

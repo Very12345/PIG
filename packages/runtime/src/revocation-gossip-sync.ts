@@ -38,7 +38,7 @@ export function isTrustedRevocationIssuer(rt: any, canonicalPub: string): boolea
 export async function pushRevocationGossipToPeers(
   rt: any,
   records: SignedRevocationRecord[],
-  opts?: { targetNodeIds?: string[]; timeoutMs?: number; fetchImpl?: typeof fetch },
+  opts?: { targetNodeIds?: string[]; timeoutMs?: number; fetchImpl?: typeof fetch; fromOutbox?: boolean },
 ): Promise<{ attempted: number; delivered: RevocationPeerDelivery[] }> {
   const fetchFn = opts?.fetchImpl ?? fetch;
   const timeoutMs = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 8000;
@@ -123,6 +123,20 @@ export async function pushRevocationGossipToPeers(
     if (lastOutcome) delivered.push({ ...lastOutcome, ok: deliveredOk });
   }
 
+  // Persist outbox for failed peers / clear acked records (skipped when flush itself drives retry accounting).
+  if (!opts?.fromOutbox && rt.policy?.enqueueRevocationOutbox) {
+    const recordIds = records.map((r) => r.recordId).filter(Boolean);
+    const deliveredMap = new Map(delivered.map((d) => [d.nodeId, d]));
+    for (const p of peers) {
+      const d = deliveredMap.get(p.nodeId);
+      if (d && d.ok) {
+        try { rt.policy.ackRevocationOutbox(p.nodeId, recordIds); } catch { /* ignore */ }
+      } else {
+        try { rt.policy.enqueueRevocationOutbox(p.nodeId, recordIds, Date.now() + 3000); } catch { /* ignore */ }
+      }
+    }
+  }
+
   return { attempted: peers.length, delivered };
 }
 
@@ -190,4 +204,43 @@ export async function relayNewRevocationRecords(
 
   await pushRevocationGossipToPeers(rt, records, { targetNodeIds: allPeerIds });
   return { forwarded: records.length, targets: allPeerIds };
+}
+
+/** Retry due outbox entries with exponential backoff; ack (delete) only when peer confirms HTTP ok. */
+export async function flushRevocationOutbox(
+  rt: any,
+  opts?: { timeoutMs?: number; fetchImpl?: typeof fetch; force?: boolean },
+): Promise<{ duePeers: number; deliveredPeers: number; remaining: number }> {
+  if (!rt.policy?.listDueRevocationOutbox) return { duePeers: 0, deliveredPeers: 0, remaining: 0 };
+  const due: Array<{ peerNodeId: string; recordIds: string[] }> = rt.policy.listDueRevocationOutbox(opts?.force === true ? Date.now() + 24 * 3600_000 : Date.now());
+  let deliveredPeers = 0;
+
+  // Map recordIds -> full signed records from local revocation_gossip store
+  const allLocal = new Map<string, SignedRevocationRecord>();
+  try {
+    for (const r of rt.policy.exportRevocationGossip() as SignedRevocationRecord[]) allLocal.set(r.recordId, r);
+  } catch { /* ignore */ }
+
+  for (const group of due) {
+    const recs = group.recordIds.map((id: string) => allLocal.get(id)).filter((x: SignedRevocationRecord | undefined): x is SignedRevocationRecord => Boolean(x));
+    if (recs.length === 0) {
+      try { rt.policy.ackRevocationOutbox(group.peerNodeId, group.recordIds); } catch { /* ignore */ }
+      continue;
+    }
+    const res = await pushRevocationGossipToPeers(rt, recs, {
+      targetNodeIds: [group.peerNodeId],
+      ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+      ...(opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+      fromOutbox: true,
+    });
+    const d = res.delivered.find((x) => x.nodeId === group.peerNodeId);
+    if (d && d.ok) {
+      try { rt.policy.ackRevocationOutbox(group.peerNodeId, recs.map((r) => r.recordId)); } catch { /* ignore */ }
+      deliveredPeers++;
+    } else {
+      try { rt.policy.markRevocationOutboxRetry(group.peerNodeId, d?.error || 'delivery_failed', 2000); } catch { /* ignore */ }
+    }
+  }
+
+  return { duePeers: due.length, deliveredPeers, remaining: Number(rt.policy.countRevocationOutbox?.() ?? 0) };
 }

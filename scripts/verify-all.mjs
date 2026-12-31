@@ -52,6 +52,7 @@ export function computeVerifyAllOk(report) {
     && report.typecheck?.code === 0
     && (!report.lintImports || report.lintImports.code === 0)
     && (!report.lintPrivacy || report.lintPrivacy.code === 0)
+    && (!report.lintEslint || report.lintEslint.code === 0)
     && report.tests?.code === 0
     && (!report.cli || report.cli.initCode === 0);
 }
@@ -74,6 +75,11 @@ if (process.env.PIG_VERIFY_ALL_IMPORT_ONLY !== '1') {
   const lintPrivacy = run(process.execPath, [path.join(root, 'scripts', 'check-privacy-leaks.mjs')]);
   report.lintPrivacy = { code: lintPrivacy.code, tail: (lintPrivacy.stdout + lintPrivacy.stderr).trim().slice(-1200) };
   console.log('lint-privacy exit:', lintPrivacy.code);
+
+  const eslintBin = path.join(root, 'node_modules', 'eslint', 'bin', 'eslint.js');
+  const lintEslint = run(process.execPath, [eslintBin, '--config', 'eslint.config.mjs', 'packages/*/src/**/*.ts', 'adapters/*/src/**/*.ts', 'units/*/src/**/*.ts', 'apps/*/src/**/*.ts']);
+  report.lintEslint = { code: lintEslint.code, tail: (lintEslint.stdout + lintEslint.stderr).trim().slice(-1200) };
+  console.log('lint:eslint exit:', lintEslint.code);
 
   // 1. Build all workspace packages in dependency order + typecheck
   console.log('=== [1/3] pnpm -r --sort build & typecheck ===');

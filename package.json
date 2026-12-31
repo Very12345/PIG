@@ -20,13 +20,10 @@
     "lint:imports": "node scripts/lint-imports.mjs",
     "lint:privacy": "node scripts/check-privacy-leaks.mjs",
     "package:release": "node scripts/package-release.mjs",
-    "generate:openapi": "node scripts/generate-openapi.mjs"
+    "generate:openapi": "node scripts/generate-openapi.mjs",
+    "lint:eslint": "eslint --config eslint.config.mjs \"packages/*/src/**/*.ts\" \"adapters/*/src/**/*.ts\" \"units/*/src/**/*.ts\" \"apps/*/src/**/*.ts\""
   },
   "devDependencies": {
-    "@types/node": "24.10.1",
-    "esbuild": "0.28.2",
-    "typescript": "5.9.3",
-    "vitest": "5.1.2",
     "@pig/adapter-a2a": "workspace:*",
     "@pig/adapter-ag-ui": "workspace:*",
     "@pig/adapter-mcp": "workspace:*",
@@ -54,7 +51,13 @@
     "@pig/unit-ocr-contract": "workspace:*",
     "@pig/unit-power-pc": "workspace:*",
     "@pig/vault": "workspace:*",
-    "@pig/workflow-core": "workspace:*"
+    "@pig/workflow-core": "workspace:*",
+    "@types/node": "24.10.1",
+    "@typescript-eslint/parser": "8.79.0",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
   },
   "dependencies": {
     "@cedar-policy/cedar-wasm": "4.16.0",

@@ -48,6 +48,9 @@ jobs:
       - name: ADR-0044 import boundary gate
         run: pnpm lint:imports
 
+      - name: ADR-0044 ESLint no-restricted-imports gate
+        run: pnpm lint:eslint
+
       - name: Privacy leak gate
         run: pnpm lint:privacy
 

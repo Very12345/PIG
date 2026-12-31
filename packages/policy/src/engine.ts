@@ -123,6 +123,16 @@ CREATE TABLE IF NOT EXISTS revocation_gossip (
   received_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_revocation_gossip_fp_issuer ON revocation_gossip(subject_fingerprint, issuer_pubkey);
+CREATE TABLE IF NOT EXISTS revocation_gossip_outbox (
+  peer_node_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  next_attempt_at INTEGER NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  enqueued_at INTEGER NOT NULL,
+  PRIMARY KEY (peer_node_id, record_id)
+);
+CREATE INDEX IF NOT EXISTS idx_rev_gossip_outbox_due ON revocation_gossip_outbox(next_attempt_at);
 CREATE TABLE IF NOT EXISTS perm_reject_cooldown (
   sig_hash TEXT PRIMARY KEY,
   rejected_at INTEGER NOT NULL
@@ -2273,6 +2283,59 @@ export class PolicyEngine {
     }
 
     return { accepted, duplicates, rejected, acceptedRecordIds };
+  }
+
+  /** Enqueue pending gossip records for a peer (persisted in SQLite; idempotent on (peer, recordId)). */
+  enqueueRevocationOutbox(peerNodeId: string, recordIds: string[], nextAttemptAt?: number): void {
+    if (!peerNodeId || !Array.isArray(recordIds) || recordIds.length === 0) return;
+    const now = Date.now();
+    const nextAt = nextAttemptAt ?? now;
+    const stmt = this.rawDb().prepare(
+      `INSERT INTO revocation_gossip_outbox (peer_node_id, record_id, next_attempt_at, attempt_count, enqueued_at)
+       VALUES (?, ?, ?, 0, ?) ON CONFLICT(peer_node_id, record_id) DO NOTHING`,
+    );
+    for (const rid of recordIds) if (typeof rid === 'string' && rid) stmt.run(peerNodeId, rid, nextAt, now);
+  }
+
+  listDueRevocationOutbox(nowMs = Date.now(), limitPeers = 32): Array<{ peerNodeId: string; recordIds: string[] }> {
+    const rows = this.rawDb().prepare(
+      `SELECT peer_node_id, record_id FROM revocation_gossip_outbox WHERE next_attempt_at <= ? ORDER BY next_attempt_at ASC LIMIT ?`,
+    ).all(nowMs, Math.max(1, limitPeers * 200)) as Array<{ peer_node_id: string; record_id: string }>;
+    const grouped = new Map<string, string[]>();
+    for (const r of rows) {
+      const arr = grouped.get(r.peer_node_id) ?? [];
+      arr.push(r.record_id);
+      grouped.set(r.peer_node_id, arr);
+    }
+    return [...grouped.entries()].slice(0, limitPeers).map(([peerNodeId, recordIds]) => ({ peerNodeId, recordIds }));
+  }
+
+  ackRevocationOutbox(peerNodeId: string, recordIds: string[]): number {
+    if (!peerNodeId || !Array.isArray(recordIds) || recordIds.length === 0) return 0;
+    const stmt = this.rawDb().prepare('DELETE FROM revocation_gossip_outbox WHERE peer_node_id = ? AND record_id = ?');
+    let n = 0;
+    for (const rid of recordIds) n += Number(stmt.run(peerNodeId, rid).changes ?? 0);
+    return n;
+  }
+
+  markRevocationOutboxRetry(peerNodeId: string, error: string, baseDelayMs = 2000): void {
+    const now = Date.now();
+    const rows = this.rawDb().prepare('SELECT record_id, attempt_count FROM revocation_gossip_outbox WHERE peer_node_id = ?').all(peerNodeId) as Array<{ record_id: string; attempt_count: number }>;
+    const stmt = this.rawDb().prepare('UPDATE revocation_gossip_outbox SET attempt_count = ?, next_attempt_at = ?, last_error = ? WHERE peer_node_id = ? AND record_id = ?');
+    for (const r of rows) {
+      const nextCount = Number(r.attempt_count) + 1;
+      const delay = Math.min(60_000, Math.max(500, baseDelayMs * Math.pow(2, Math.min(5, nextCount - 1))));
+      stmt.run(nextCount, now + Math.round(delay), String(error || 'retry').slice(0, 200), peerNodeId, r.record_id);
+    }
+  }
+
+  countRevocationOutbox(peerNodeId?: string): number {
+    if (peerNodeId) {
+      const r = this.rawDb().prepare('SELECT COUNT(*) AS c FROM revocation_gossip_outbox WHERE peer_node_id = ?').get(peerNodeId) as { c: number };
+      return Number(r.c ?? 0);
+    }
+    const r = this.rawDb().prepare('SELECT COUNT(*) AS c FROM revocation_gossip_outbox').get() as { c: number };
+    return Number(r.c ?? 0);
   }
 
   /** Export persisted signed gossip records for anti-entropy sync and restart recovery. */

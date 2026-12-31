@@ -1,5 +1,5 @@
 {
-  "startedAt": "2026-12-31T02:26:37.954Z",
+  "startedAt": "2026-12-31T02:42:51.914Z",
   "node": "v24.22.1",
   "uiSync": {
     "uiCode": 0,
@@ -11,7 +11,11 @@
   },
   "lintPrivacy": {
     "code": 0,
-    "tail": "[lint-privacy] OK (4427 candidate files checked, 0 privacy leaks)"
+    "tail": "[lint-privacy] OK (4430 candidate files checked, 0 privacy leaks)"
+  },
+  "lintEslint": {
+    "code": 0,
+    "tail": "D:\\Work\\PIG\\adapters\\mcp\\src\\client.ts\n  74:5  warning  '// eslint-disable-next-line no-control-regex' has no effect because you have 'noInlineConfig' setting in your config\n\nD:\\Work\\PIG\\packages\\runtime\\src\\capability.ts\n  23:3  warning  '// eslint-disable-next-line @typescript-eslint/no-explicit-any' has no effect because you have 'noInlineConfig' setting in your config\n\n✖ 2 problems (0 errors, 2 warnings)"
   },
   "typecheck": {
     "code": 0,
@@ -23,10 +27,10 @@
   },
   "tests": {
     "code": 0,
-    "passed": 760,
+    "passed": 763,
     "failed": 0,
     "skipped": 0,
-    "total": 760,
+    "total": 763,
     "failedFiles": 0,
     "failedFilePaths": [],
     "failedLines": []
@@ -35,7 +39,7 @@
     "initCode": 0,
     "initTail": "    {\n      \"name\": \"libc\",\n      \"ok\": true,\n      \"detail\": \"win32-ucrt/msvc\"\n    }\n  ]\n}\n"
   },
-  "finishedAt": "2026-12-31T02:35:01.954Z",
-  "durationSec": 504,
+  "finishedAt": "2026-12-31T02:51:33.189Z",
+  "durationSec": 521,
   "ok": true
 }
