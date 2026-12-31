@@ -1,12 +1,16 @@
 import { PigException } from '@pig/contract';
 import type { WorkflowStepSpec } from './types.js';
 
+const FORBIDDEN_TEMPLATE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
 function walkPath(obj: any, segments: string[]): any {
   let cur = obj;
   for (const seg of segments) {
+    if (FORBIDDEN_TEMPLATE_KEYS.has(seg)) return undefined;
     if (cur === null || cur === undefined) return undefined;
     if (typeof cur !== 'object') return undefined;
-    cur = cur[seg];
+    if (!Object.prototype.hasOwnProperty.call(cur, seg)) return undefined;
+    cur = (cur as Record<string, unknown>)[seg];
   }
   return cur;
 }
@@ -60,11 +64,11 @@ function resolveExpr(rawExpr: string, scope: InterpolationScope): any {
     ...(scope.extra ?? {}),
   };
   const head = segs[0];
-  if (head in rootMap) {
+  if (!FORBIDDEN_TEMPLATE_KEYS.has(head) && Object.prototype.hasOwnProperty.call(rootMap, head)) {
     return walkPath(rootMap[head], segs.slice(1));
   }
   // Fallback: try resolving directly against outputs record (e.g. {{myStepId.text}})
-  if (scope.outputs && head in scope.outputs) {
+  if (scope.outputs && !FORBIDDEN_TEMPLATE_KEYS.has(head) && Object.prototype.hasOwnProperty.call(scope.outputs, head)) {
     return walkPath(scope.outputs[head], segs.slice(1));
   }
   return undefined;
@@ -110,7 +114,8 @@ export function interpolateInput(value: any, scope: InterpolationScope): any {
     if (proto !== Object.prototype && proto !== null) return value;
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = interpolateInput(v, scope);
+      // defineProperty creates an own data property even for "__proto__" (never triggers prototype setter)
+      Object.defineProperty(out, k, { value: interpolateInput(v, scope), enumerable: true, writable: true, configurable: true });
     }
     return out;
   }

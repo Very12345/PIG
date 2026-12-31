@@ -120,7 +120,7 @@ function isAbortSignalLike(v: unknown): boolean {
   return typeof v === 'object' && v !== null && typeof (v as any).aborted === 'boolean' && typeof (v as any).addEventListener === 'function';
 }
 
-function cleanForIpc(v: unknown, seen = new WeakSet<object>(), depth = 0): any {
+export function cleanForIpc(v: unknown, seen = new WeakSet<object>(), depth = 0): any {
   if (v === null || v === undefined) return v;
   const t = typeof v;
   if (t === 'number' || t === 'string' || t === 'boolean' || t === 'bigint') return v;
@@ -147,7 +147,9 @@ function cleanForIpc(v: unknown, seen = new WeakSet<object>(), depth = 0): any {
       for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
         if (k === 'signal' && isAbortSignalLike(val)) continue;
         const cv = cleanForIpc(val, seen, depth + 1);
-        if (cv !== undefined || val === undefined) out[k] = cv;
+        if (cv !== undefined || val === undefined) {
+          Object.defineProperty(out, k, { value: cv, enumerable: true, configurable: true, writable: true });
+        }
       }
       return out;
     } finally {
