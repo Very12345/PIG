@@ -161,3 +161,50 @@ export function evaluateAutoInstallPermission(
   }
   return { allowed: true, reason: 'allowed_by_deployment_policy' };
 }
+
+export interface DeploymentPluginPlanItem {
+  pluginId: string;
+  permittedByPolicy: boolean;
+  plannedAction: 'enable_or_install_bundled' | 'skip_denied_by_policy';
+  reason: string;
+}
+
+export interface DeploymentPlan {
+  plugins: DeploymentPluginPlanItem[];
+  modelPresence: Array<{ modelId: string; present: boolean | null }>;
+  informationalCoreExclusions: string[];
+  notes: string[];
+}
+
+/** Pure deterministic plan builder — never performs I/O or installs anything. */
+export function planDeploymentActions(
+  policy: DeploymentPolicy,
+  opts?: { candidatePluginIds?: string[]; presentModelIds?: string[] },
+): DeploymentPlan {
+  const candidates = opts?.candidatePluginIds
+    ? [...new Set(opts.candidatePluginIds.map(String))]
+    : [...policy.autoInstallAllowlist];
+  const plugins: DeploymentPluginPlanItem[] = candidates.map((pluginId) => {
+    const perm = evaluateAutoInstallPermission(policy, pluginId, { requiresNetwork: false });
+    return {
+      pluginId,
+      permittedByPolicy: perm.allowed,
+      plannedAction: perm.allowed ? 'enable_or_install_bundled' : 'skip_denied_by_policy',
+      reason: perm.reason,
+    };
+  });
+  const presentSet = opts?.presentModelIds ? new Set(opts.presentModelIds) : null;
+  return {
+    plugins,
+    modelPresence: policy.defaultModelIds.map((modelId) => ({
+      modelId,
+      present: presentSet ? presentSet.has(modelId) : null, // null = not probed/unknown, never guessed
+    })),
+    informationalCoreExclusions: KNOWN_CORE_IDS.filter((c) => !policy.enabledCoreIds.includes(c)),
+    notes: [
+      'ensureEnabled only resolves bundled local plugins (requiresNetwork=false); network packages are never downloaded by this planner.',
+      'defaultModelIds presence is reported only when measured; model weights are never auto-downloaded.',
+      'informationalCoreExclusions is informational only: live Core instances are not stopped or started by this plan.',
+    ],
+  };
+}

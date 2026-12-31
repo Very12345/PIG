@@ -107,6 +107,8 @@ export function requiredScopeForRequest(
   if (pathname === '/v1/providers/quota-policy') return 'admin';
   if (pathname === '/v1/browser/tab-bridge' || pathname.startsWith('/v1/browser/tab-bridge/')) return 'admin';
   if (pathname === '/v1/deployment-policy') return m === 'GET' ? 'cores:read' : 'admin';
+  if (pathname === '/v1/deployment-policy/plan') return m === 'GET' ? 'cores:read' : 'admin';
+  if (pathname === '/v1/deployment-policy/apply') return 'admin';
   if (pathname === '/v1/energy/autonomy-ladder') return m === 'GET' ? 'cores:read' : 'admin';
   if (pathname.startsWith('/v1/energy/autonomy-ladder/')) return 'admin';
   if (pathname === '/v1/energy/mode-schedules' || pathname.startsWith('/v1/energy/mode-schedules/')) {

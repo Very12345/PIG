@@ -42,7 +42,7 @@ import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
 import { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
 import { EnergyAutonomyController } from './energy-autonomy.js';
-import { getDefaultDeploymentPolicy, resolveDeploymentPolicy } from './deployment-policy.js';
+import { getDefaultDeploymentPolicy, resolveDeploymentPolicy, planDeploymentActions } from './deployment-policy.js';
 import type { DeploymentPolicy } from './deployment-policy.js';
 import type { EnergyAutonomyOptions } from './energy-autonomy.js';
 import type { BrowserTabBridgeStartConfig, BrowserTabBridgeStatus } from './browser-tab-bridge-manager.js';
@@ -1309,6 +1309,64 @@ export class NodeRuntime {
     }
     this.deploymentPolicyCache = getDefaultDeploymentPolicy('standalone');
     return this.deploymentPolicyCache;
+  }
+
+  async applyDeploymentPolicy(opts?: {
+    dryRun?: boolean;
+    approvedBy?: string;
+    candidatePluginIds?: string[];
+  }): Promise<Record<string, unknown>> {
+    const dryRun = opts?.dryRun !== false; // default TRUE: preview only, zero side effects
+    const approvedBy = typeof opts?.approvedBy === 'string' ? opts.approvedBy.trim() : '';
+    if (!dryRun && !approvedBy) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'applyDeploymentPolicy with dryRun=false requires explicit non-empty approvedBy identity for audit', { retryable: false });
+    }
+    const policy = this.getDeploymentPolicy();
+    const plan = planDeploymentActions(policy, { ...(Array.isArray(opts?.candidatePluginIds) ? { candidatePluginIds: opts.candidatePluginIds } : {}) });
+    const results: Array<Record<string, unknown>> = [];
+
+    for (const item of plan.plugins) {
+      if (!item.permittedByPolicy) {
+        results.push({ pluginId: item.pluginId, status: 'skipped_denied_by_policy', ok: true, applied: false, enabled: false, reason: item.reason });
+        continue;
+      }
+      if (dryRun) {
+        results.push({ pluginId: item.pluginId, status: 'planned_bundled_ensure_enabled', ok: true, applied: false, enabled: false });
+        continue;
+      }
+      try {
+        const r = await (this.pluginEcosystem as any).ensureEnabled(item.pluginId, { approvedBy });
+        const enabledOk = r?.ok === true && r?.enabled === true;
+        results.push({
+          pluginId: item.pluginId,
+          status: enabledOk ? 'enabled' : 'ensure_failed',
+          ok: r?.ok === true,
+          applied: enabledOk,
+          enabled: r?.enabled === true,
+          ...(r?.error !== undefined ? { error: String(r.error) } : {}),
+        });
+      } catch (err: unknown) {
+        results.push({
+          pluginId: item.pluginId, status: 'ensure_error', ok: false, applied: false, enabled: false,
+          error: String((err as Error)?.message || err).slice(0, 200),
+        });
+      }
+    }
+
+    const summary = {
+      plannedEnable: results.filter((r) => r.status === 'planned_bundled_ensure_enabled').length,
+      skippedDenied: results.filter((r) => r.status === 'skipped_denied_by_policy').length,
+      appliedOk: results.filter((r) => r.applied === true).length,
+      appliedFailed: results.filter((r) => r.status === 'ensure_failed' || r.status === 'ensure_error').length,
+    };
+    return {
+      ok: true,
+      dryRun,
+      mode: policy.mode,
+      plan,
+      results,
+      summary,
+    };
   }
 
   setDeploymentPolicy(input: unknown): DeploymentPolicy {

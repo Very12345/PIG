@@ -1077,6 +1077,22 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, policy: runtime.getDeploymentPolicy() });
         return;
       }
+      if (method === 'GET' && pathname === '/v1/deployment-policy/plan') {
+        const out = await runtime.applyDeploymentPolicy({ dryRun: true });
+        sendJson(res, 200, out);
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/deployment-policy/apply') {
+        const body = await readJsonBody(req);
+        const out = await runtime.applyDeploymentPolicy({
+          ...(body.dryRun !== undefined ? { dryRun: body.dryRun !== false } : {}),
+          ...(body.approvedBy !== undefined ? { approvedBy: String(body.approvedBy) } : {}),
+          ...(Array.isArray(body.candidatePluginIds) ? { candidatePluginIds: body.candidatePluginIds.map(String) } : {}),
+        });
+        sendJson(res, 200, out);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/v1/deployment-policy') {
         const body = await readJsonBody(req);
         const policy = runtime.setDeploymentPolicy(body);

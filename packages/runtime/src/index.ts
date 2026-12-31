@@ -47,8 +47,9 @@ export {
   isAllowedVerticalModelId,
   isCoreEnabledInPolicy,
   evaluateAutoInstallPermission,
+  planDeploymentActions,
 } from './deployment-policy.js';
-export type { DeploymentMode, DeploymentPolicy } from './deployment-policy.js';
+export type { DeploymentMode, DeploymentPolicy, DeploymentPlan, DeploymentPluginPlanItem } from './deployment-policy.js';
 export { EnergyOffloadCoordinator } from './energy-offload.js';
 export type { EnergyOffloadCoordinatorOptions, EnergyOffloadStepReport } from './energy-offload.js';
 export type { EnergyAutonomyOptions, EnergyAutonomyThresholds, EnergyLadderLevel } from './energy-autonomy.js';
