@@ -344,7 +344,7 @@ PIG 不追求：万能单一 Agent；所有设备安装完整系统；所有设�
 | 0010 | Android 原生宿主服务壳 + Termux 执行环境协同 | 已确认（B 方向） |
 | 0011 | Calc/Energy 确定性 L1 与智能体 L2 的 A-B 三层结合 | 已确认方向 |
 | 0012 | 不设 Account Core；Connector `AccountBinding` + 横向 Vault | 已确认 |
-| 0013 | 浏览器登录态三级安全策略（MV3 tab 绑定/独立 Profile/API 优先） | 推荐（宿主待建） |
+| 0013 | 浏览器登录态三级安全策略（MV3 tab 绑定/独立 Profile/API 优先） | 推荐（宿主代码已实现：BrowserTabBridgeHost/BrowserProfileHost 与运行时管理均已落地，F-55 支持 opt-in `browserTabBridge.autoStart`；日常 Profile 真账号人工联调仍待现场） |
 | 0014 | Connector Contract 与 Tier-W/Tier-P/Tier-N 分级、禁 `node:vm` | 推荐（分期实施） |
 | 0015 | 插件包签名根、Official/TOFU/自签信任锚与权限增量人批 | 推荐 |
 | 0016 | Evolution 生成 Connector 闭环、fixtures 门禁、shadow 与回滚天花板 | 推荐 |

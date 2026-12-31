@@ -40,7 +40,7 @@ import type { TtsProvider, TtsSynthesisResult } from './tts.js';
 import { revokeTokenAndGossipOnRuntime, isTrustedRevocationIssuer, relayNewRevocationRecords, flushRevocationOutbox } from './revocation-gossip-sync.js';
 import { McpExternalServerManager } from './mcp-external-manager.js';
 import type { ExternalMcpServerConnectConfig, ExternalMcpConnectionInfo } from './mcp-external-manager.js';
-import { BrowserTabBridgeManager } from './browser-tab-bridge-manager.js';
+import { BrowserTabBridgeManager, resolveBrowserTabBridgeAutoStartConfig } from './browser-tab-bridge-manager.js';
 import { EnergyAutonomyController } from './energy-autonomy.js';
 import { getDefaultDeploymentPolicy, resolveDeploymentPolicy, planDeploymentActions } from './deployment-policy.js';
 import type { DeploymentPolicy } from './deployment-policy.js';
@@ -1270,6 +1270,22 @@ export class NodeRuntime {
     return this.getBrowserTabBridgeManager().start(cfg);
   }
 
+  /** Resolve opt-in autoStart seed: explicit config.browserTabBridge > <dataDir>/pig.config.json browserTabBridge. Default null (never auto-start). */
+  private resolveBrowserTabBridgeAutoStart(): BrowserTabBridgeStartConfig | null {
+    if (this.config && this.config.browserTabBridge !== undefined) {
+      return resolveBrowserTabBridgeAutoStartConfig(this.config.browserTabBridge);
+    }
+    try {
+      const cfgPath = path.join(this.dataDir, 'pig.config.json');
+      if (!fs.existsSync(cfgPath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown> | null;
+      return resolveBrowserTabBridgeAutoStartConfig(parsed?.browserTabBridge);
+    } catch (err) {
+      if (err instanceof PigException) throw err;
+      throw new PigException('PIG_INVALID_ARGUMENT', `Invalid browserTabBridge section in pig.config.json: ${(err as Error)?.message || String(err)}`, { retryable: false });
+    }
+  }
+
   private deploymentPolicyCache?: DeploymentPolicy;
 
   getDeploymentPolicy(): DeploymentPolicy {
@@ -1698,6 +1714,18 @@ export class NodeRuntime {
   private registerLifecycleModules(): void {
     if (this.lifecycleRegistered) return;
     this.lifecycleRegistered = true;
+
+    this.lifecycle.register({
+      id: 'browser-tab-bridge-autostart',
+      dependsOn: [],
+      start: async () => {
+        const autoCfg = this.resolveBrowserTabBridgeAutoStart();
+        if (autoCfg) await this.startBrowserTabBridge(autoCfg);
+      },
+      stop: async () => {
+        try { await this.stopBrowserTabBridge(); } catch { /* ignore */ }
+      },
+    });
 
     // 依赖拓扑保证停机逆序：routine/events 触发源 -> workflow/connector -> subprocess-units。
     this.lifecycle.register({

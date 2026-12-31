@@ -24,6 +24,65 @@ export interface BrowserTabBridgeStatus {
 export const BROWSER_TAB_READ_CAPABILITY_ID = 'browser.tab.read_shared_text';
 
 /**
+ * Pure validator for opt-in browserTabBridge autoStart config (README §5 remaining gap: opt-in startup bridge).
+ * Returns null unless autoStart === true explicitly; never allows wildcard domain or non-loopback host.
+ */
+export function resolveBrowserTabBridgeAutoStartConfig(raw: unknown): BrowserTabBridgeStartConfig | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PigException('PIG_INVALID_ARGUMENT', 'browserTabBridge config must be an object', { retryable: false });
+  }
+  const c = raw as Record<string, unknown>;
+  if (c.autoStart !== undefined && typeof c.autoStart !== 'boolean') {
+    throw new PigException('PIG_INVALID_ARGUMENT', 'browserTabBridge.autoStart must be boolean when provided', { retryable: false });
+  }
+  if (c.autoStart !== true) return null;
+
+  if (c.host !== undefined && c.host !== '127.0.0.1' && c.host !== 'localhost') {
+    throw new PigException('PIG_INVALID_ARGUMENT', "browserTabBridge autoStart host must be loopback ('127.0.0.1' or 'localhost')", { retryable: false });
+  }
+  if (!Array.isArray(c.allowedDomains) || c.allowedDomains.length === 0) {
+    throw new PigException('PIG_INVALID_ARGUMENT', 'browserTabBridge.autoStart=true requires non-empty allowedDomains array', { retryable: false });
+  }
+  const domains: string[] = [];
+  for (const d of c.allowedDomains) {
+    if (typeof d !== 'string') throw new PigException('PIG_INVALID_ARGUMENT', 'browserTabBridge.allowedDomains entries must be strings', { retryable: false });
+    const dom = d.trim().toLowerCase();
+    if (!dom || dom === '*' || dom.includes('://') || /\s/.test(dom)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', `browserTabBridge.allowedDomains entry '${d}' must be a hostname/domain (no wildcard '*', no URL scheme, no spaces)`, { retryable: false });
+    }
+    domains.push(dom);
+  }
+  let port: number | undefined;
+  if (c.port !== undefined) {
+    port = Number(c.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'browserTabBridge.port must be an integer in 0..65535', { retryable: false });
+    }
+  }
+  for (const k of ['defaultTtlMs', 'maxTtlMs'] as const) {
+    if (c[k] !== undefined && (typeof c[k] !== 'number' || !Number.isFinite(c[k] as number) || (c[k] as number) <= 0)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', `browserTabBridge.${k} must be a positive finite number`, { retryable: false });
+    }
+  }
+  let allowedExtensionOrigins: string[] | undefined;
+  if (c.allowedExtensionOrigins !== undefined) {
+    if (!Array.isArray(c.allowedExtensionOrigins) || c.allowedExtensionOrigins.some((x) => typeof x !== 'string' || !x.trim())) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'browserTabBridge.allowedExtensionOrigins must be a non-empty string array when provided', { retryable: false });
+    }
+    allowedExtensionOrigins = c.allowedExtensionOrigins.map((x) => String(x).trim());
+  }
+
+  return {
+    allowedDomains: domains,
+    ...(port !== undefined ? { port } : {}),
+    ...(c.defaultTtlMs !== undefined ? { defaultTtlMs: Number(c.defaultTtlMs) } : {}),
+    ...(c.maxTtlMs !== undefined ? { maxTtlMs: Number(c.maxTtlMs) } : {}),
+    ...(allowedExtensionOrigins ? { allowedExtensionOrigins } : {}),
+  };
+}
+
+/**
  * NodeRuntime-owned lifecycle manager for ADR-0013 Tier-1 BrowserTabBridgeHost.
  * - Extension traffic goes directly to the bridge's own 127.0.0.1 server; main HTTP only exposes
  *   admin-scoped lifecycle/grant/revoke management routes and never returns bridge adminToken.

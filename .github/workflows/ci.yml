@@ -97,3 +97,4 @@ jobs:
           tests/search-core-knowledge-metadata.test.ts
           tests/plugin-sandbox-resource-limits.test.ts
           tests/fix-w2-official-plugins-security.test.ts
+          tests/browser-tab-bridge-autostart.test.ts
