@@ -80,7 +80,7 @@ function decodeSignature(input: VerifyManifestInput): Buffer | null {
   }
 }
 
-function normalizeChecksums(
+export function normalizeChecksums(
   input: Pick<VerifyManifestInput, 'checksums' | 'manifest'>,
 ): Record<string, string> {
   let raw = input.checksums ?? (input.manifest.checksums as any) ?? (input.manifest.files as any);
@@ -89,17 +89,20 @@ function normalizeChecksums(
   }
   const out: Record<string, string> = {};
   if (!raw) return out;
+  const put = (k: string, v: string): void => {
+    Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+  };
   if (raw instanceof Map) {
-    for (const [k, v] of raw.entries()) out[k] = String(v);
+    for (const [k, v] of raw.entries()) put(k, String(v));
   } else if (Array.isArray(raw)) {
     for (const entry of raw) {
       if (entry && typeof entry.path === 'string' && typeof entry.sha256 === 'string') {
-        out[entry.path] = entry.sha256;
+        put(entry.path, entry.sha256);
       }
     }
   } else if (typeof raw === 'object') {
     for (const [k, v] of Object.entries(raw)) {
-      if (typeof v === 'string') out[k] = v;
+      if (typeof v === 'string') put(k, v);
     }
   }
   return out;
@@ -184,7 +187,9 @@ export class PackageVerifier {
     if (!this.tofuStorePath) return;
     fs.mkdirSync(path.dirname(this.tofuStorePath), { recursive: true });
     const obj: Record<string, string> = {};
-    for (const [k, v] of this.tofuStore.entries()) obj[k] = v;
+    for (const [k, v] of this.tofuStore.entries()) {
+      Object.defineProperty(obj, k, { value: v, enumerable: true, writable: true, configurable: true });
+    }
     const tmp = `${this.tofuStorePath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
     fs.renameSync(tmp, this.tofuStorePath);
